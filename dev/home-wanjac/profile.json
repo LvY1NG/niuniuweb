@@ -1,0 +1,543 @@
+{
+  "star": {
+    "slug": "liaoliao",
+    "room_id": "31460383",
+    "name": "了了【牛牛】",
+    "badge_name": "知了",
+    "role": "虎牙户外主播",
+    "category": "户外",
+    "is_core": false,
+    "orbit_tier": 1,
+    "orbit_angle": 22,
+    "theme_key": "film-zine",
+    "accent_color": "#9F2B3F",
+    "card_accent_color": "",
+    "cover_position": "",
+    "builder": null,
+    "builders": [],
+    "tagline": "和了了一起去吹风",
+    "bio": "虎牙户外主播。出门看风景，偶尔也在直播间唱几句歌。",
+    "schedule_text": "开播时间以虎牙直播间为准",
+    "announcement": "欢迎来到了了的一日四景。",
+    "tags": [
+      "户外",
+      "清唱",
+      "知了"
+    ],
+    "schedule": [],
+    "notices": [
+      {
+        "date": "佛山",
+        "kind": "初见",
+        "text": "佛山面试时，蛋神请了了给他的颜值打分。满分十分，她给了十一分。",
+        "link": "https://www.bilibili.com/video/BV1gRmozUE13/",
+        "link_text": "听她讲"
+      }
+    ],
+    "persona": [
+      {
+        "title": "出门走走",
+        "desc": "和花生米跳舞，也接过弹幕的题目做街头调查。"
+      },
+      {
+        "title": "即兴清唱",
+        "desc": "《连名带姓》《紧急联络人》，还有临下播前唱的《可惜我是水瓶座》。"
+      },
+      {
+        "title": "知了",
+        "desc": "和了了在直播间相遇的大家，有了同一个名字。"
+      }
+    ],
+    "milestones": [
+      {
+        "date": "佛山面试",
+        "title": "十分打十一分？",
+        "desc": "蛋神请了了给他的颜值打分。了了给了十一分，还认真解释了第二遍。",
+        "year": "CHAPTER 01",
+        "stamp": "相遇",
+        "bvid": "BV14rUTzMEaY"
+      },
+      {
+        "date": "第一次开播",
+        "title": "初见知了",
+        "desc": "看见直播间涌进这么多人，了了掉了眼泪。",
+        "year": "CHAPTER 02",
+        "stamp": "初见",
+        "bvid": "BV1jfUTzdEW5"
+      },
+      {
+        "date": "户外日常",
+        "title": "走到镜头外",
+        "desc": "和朋友一起跳舞，把路上的日常分享给大家。",
+        "year": "CHAPTER 03",
+        "stamp": "出发",
+        "bvid": "BV1xhUvzUEYL"
+      }
+    ],
+    "cover_url": "/stars/liaoliao/assets/hero-summer.webp",
+    "default_cover_url": "/stars/liaoliao/assets/hero-summer.webp",
+    "has_custom_cover": true,
+    "avatar_proxy": "/stars/liaoliao/assets/player-card-480.webp",
+    "huya_url": "https://www.huya.com/31460383",
+    "live": null
+  },
+  "memes": [
+    {
+      "id": 1,
+      "term": "开机密码",
+      "category": "直播趣事",
+      "meaning": "了了忘了笔记本的开机密码，急了好一阵，最后终于登录成功。",
+      "featureRank": 1
+    },
+    {
+      "id": 2,
+      "term": "知了",
+      "category": "粉丝称呼",
+      "meaning": "喜欢了了的水友们共同的名字。",
+      "featureRank": 2
+    },
+    {
+      "id": 3,
+      "term": "迟到敬礼",
+      "category": "直播趣事",
+      "meaning": "来晚了的了了，先向大家敬了个礼。",
+      "featureRank": 3
+    },
+    {
+      "id": 4,
+      "term": "书包佬",
+      "category": "直播趣事",
+      "meaning": "了了的粤语清唱，水友把这段切片取名为「温柔版书包佬」。",
+      "featureRank": 4
+    },
+    {
+      "id": 5,
+      "category": "初见与日常",
+      "term": "十分打十一分",
+      "meaning": "佛山面试时，蛋神请了了给他的颜值打分。听到十一分，他又追问了一遍。",
+      "bvid": "BV14rUTzMEaY",
+      "at": 15
+    },
+    {
+      "id": 6,
+      "category": "初见与日常",
+      "term": "第一次开播",
+      "meaning": "第一次开播，了了拿纸巾擦了擦眼泪，又笑了。",
+      "bvid": "BV1jfUTzdEW5",
+      "at": 218
+    },
+    {
+      "id": 7,
+      "category": "初见与日常",
+      "term": "和花生米一起练舞",
+      "meaning": "两个人站在镜子前，一起跟着节拍练动作。",
+      "bvid": "BV1xhUvzUEYL",
+      "at": 912
+    }
+  ],
+  "clips": [
+    {
+      "id": 358,
+      "title": "镜头转向了了的那一刻",
+      "url": "https://www.bilibili.com/video/BV1YZUvzcERf",
+      "platform": "bilibili",
+      "author_nick": "自游切片",
+      "bvid": "BV1YZUvzcERf",
+      "duration": "00:24",
+      "cover_url": "/stars/liaoliao/media/clip5.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797609174000,
+      "play_count": 7860
+    },
+    {
+      "id": 3,
+      "title": "和花生米一起跳舞",
+      "url": "https://www.bilibili.com/video/BV1xhUvzUEYL",
+      "platform": "bilibili",
+      "author_nick": "自游切片",
+      "bvid": "BV1xhUvzUEYL",
+      "duration": "27:49",
+      "cover_url": "/stars/liaoliao/media/clip4.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797613737000,
+      "play_count": 8174
+    },
+    {
+      "id": 9002,
+      "title": "清唱《紧急联络人》",
+      "url": "https://www.bilibili.com/video/BV1PPUjzxEx1",
+      "platform": "bilibili",
+      "author_nick": "牛牛御用切片师",
+      "bvid": "BV1PPUjzxEx1",
+      "duration": "03:12",
+      "cover_url": "/stars/liaoliao/media/BV1PPUjzxEx1.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797699009000,
+      "play_count": 840
+    },
+    {
+      "id": 9003,
+      "title": "以为蛋神来了，发现被骗后的表情",
+      "url": "https://www.bilibili.com/video/BV1PrUjzFE2L",
+      "platform": "bilibili",
+      "author_nick": "自游切片",
+      "bvid": "BV1PrUjzFE2L",
+      "duration": "00:47",
+      "cover_url": "/stars/liaoliao/media/BV1PrUjzFE2L.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797697035000,
+      "play_count": 6433
+    },
+    {
+      "id": 4,
+      "title": "弹幕出题，了了和花生米做调查",
+      "url": "https://www.bilibili.com/video/BV1CEUiz2E7z",
+      "platform": "bilibili",
+      "author_nick": "你似那璀璨星光",
+      "bvid": "BV1CEUiz2E7z",
+      "duration": "01:03",
+      "cover_url": "/stars/liaoliao/media/clip6.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797604510000,
+      "play_count": 5952
+    },
+    {
+      "id": 9005,
+      "title": "清唱《连名带姓》",
+      "url": "https://www.bilibili.com/video/BV1CPUjzsEnv",
+      "platform": "bilibili",
+      "author_nick": "牛牛御用切片师",
+      "bvid": "BV1CPUjzsEnv",
+      "duration": "04:00",
+      "cover_url": "/stars/liaoliao/media/BV1CPUjzsEnv.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797698988000,
+      "play_count": 878
+    },
+    {
+      "id": 9006,
+      "title": "新学的温柔版「书包佬」",
+      "url": "https://www.bilibili.com/video/BV1MvUjzPEsK",
+      "platform": "bilibili",
+      "author_nick": "牛牛传媒切片",
+      "bvid": "BV1MvUjzPEsK",
+      "duration": "03:22",
+      "cover_url": "/stars/liaoliao/media/BV1MvUjzPEsK.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797693914000,
+      "play_count": 1509
+    },
+    {
+      "id": 360,
+      "title": "送灯牌，逗笑了蛋哥",
+      "url": "https://www.bilibili.com/video/BV1JaUbz9Evq",
+      "platform": "bilibili",
+      "author_nick": "冷库冻蛋",
+      "bvid": "BV1JaUbz9Evq",
+      "duration": "02:10",
+      "cover_url": "/stars/liaoliao/media/clip8.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797564000000,
+      "play_count": 11611
+    },
+    {
+      "id": 410,
+      "title": "早起开播的素颜时刻",
+      "url": "https://www.bilibili.com/video/BV1EuU5z5EV7",
+      "platform": "bilibili",
+      "author_nick": "自游切片",
+      "bvid": "BV1EuU5z5EV7",
+      "duration": "01:46",
+      "cover_url": "/stars/liaoliao/media/clip0.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797652571000,
+      "play_count": 15124
+    },
+    {
+      "id": 357,
+      "title": "下播前的《可惜我是水瓶座》",
+      "url": "https://www.bilibili.com/video/BV1z2UvzBEcU",
+      "platform": "bilibili",
+      "author_nick": "自游切片",
+      "bvid": "BV1z2UvzBEcU",
+      "duration": "02:29",
+      "cover_url": "/stars/liaoliao/media/clip3.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797614025000,
+      "play_count": 6323
+    },
+    {
+      "id": 86,
+      "title": "迟到的了了，先敬了个礼",
+      "url": "https://www.bilibili.com/video/BV1hPmXzTERa",
+      "platform": "bilibili",
+      "author_nick": "无畏契约护苏宝",
+      "bvid": "BV1hPmXzTERa",
+      "duration": "14:27",
+      "cover_url": "/stars/liaoliao/media/clip15.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797442168000,
+      "play_count": 2391
+    },
+    {
+      "id": 102,
+      "title": "凯哥问大家，他帅不帅？",
+      "url": "https://www.bilibili.com/video/BV1rjUuzAEhS",
+      "platform": "bilibili",
+      "author_nick": "无畏契约护苏宝",
+      "bvid": "BV1rjUuzAEhS",
+      "duration": "01:24",
+      "cover_url": "/stars/liaoliao/media/clip27.jpg",
+      "featured": 0,
+      "tags": [],
+      "description": "",
+      "pub_ts": 1797342149000,
+      "play_count": 8938
+    },
+    {
+      "id": 103,
+      "bvid": "BV14rUTzMEaY",
+      "title": "佛山面试 · 十分打十一分",
+      "url": "https://www.bilibili.com/video/BV14rUTzMEaY",
+      "author_nick": "瓦片君来了",
+      "duration": "02:02",
+      "pub_ts": 1797328262000,
+      "play_count": 4269,
+      "platform": "bilibili",
+      "cover_url": "/stars/liaoliao/media/BV14rUTzMEaY.jpg",
+      "tags": []
+    },
+    {
+      "id": 365,
+      "bvid": "BV1jfUTzdEW5",
+      "title": "第一次开播，眼泪先到了",
+      "url": "https://www.bilibili.com/video/BV1jfUTzdEW5",
+      "author_nick": "FPS蛋舰长",
+      "duration": "15:27",
+      "pub_ts": 1797353971000,
+      "play_count": 41144,
+      "platform": "bilibili",
+      "cover_url": "/stars/liaoliao/media/BV1jfUTzdEW5.jpg",
+      "tags": []
+    },
+    {
+      "id": 361,
+      "bvid": "BV1gRmozUE13",
+      "title": "了了聊起那场面试",
+      "url": "https://www.bilibili.com/video/BV1gRmozUE13",
+      "author_nick": "无畏契约护苏宝",
+      "duration": "02:48",
+      "pub_ts": 1797492538000,
+      "play_count": 11909,
+      "platform": "bilibili",
+      "cover_url": "/stars/liaoliao/media/BV1gRmozUE13.jpg",
+      "tags": []
+    }
+  ],
+  "wallpapers": [],
+  "stickers": [
+    {
+      "id": 50,
+      "kind": "sticker",
+      "title": "╭(╯^╰)╮",
+      "image_url": "/stars/liaoliao/media/s50.jpg",
+      "aspect": "square",
+      "tags": "",
+      "author_nick": "mmlzm",
+      "source_url": "",
+      "downloads": 0,
+      "likes": 0,
+      "member_verified": 0,
+      "created_at": 1797691374847
+    },
+    {
+      "id": 49,
+      "kind": "sticker",
+      "title": "二等兵了了报道",
+      "image_url": "/stars/liaoliao/media/s49.jpg",
+      "aspect": "square",
+      "tags": "",
+      "author_nick": "mmlzm",
+      "source_url": "",
+      "downloads": 0,
+      "likes": 0,
+      "member_verified": 0,
+      "created_at": 1797691321893
+    },
+    {
+      "id": 48,
+      "kind": "sticker",
+      "title": "嘿嘿嘿",
+      "image_url": "/stars/liaoliao/media/s48.jpg",
+      "aspect": "square",
+      "tags": "",
+      "author_nick": "mmlzm",
+      "source_url": "",
+      "downloads": 0,
+      "likes": 0,
+      "member_verified": 0,
+      "created_at": 1797691254225
+    }
+  ],
+  "fanart": [],
+  "notes": [
+    {
+      "id": 329,
+      "nick": "安易鸭",
+      "content": "我在了了家楼下卖口水巾，我已经开上法拉利了",
+      "pinned": 0,
+      "likes": 1,
+      "member_verified": 0,
+      "created_at": 1797739248415
+    },
+    {
+      "id": 302,
+      "nick": "冰菓",
+      "content": "了了早上好～",
+      "pinned": 0,
+      "likes": 2,
+      "member_verified": 0,
+      "created_at": 1797727244403
+    },
+    {
+      "id": 252,
+      "nick": "信知博山炉3号（了了的眼泪）",
+      "content": "可爱捏",
+      "pinned": 0,
+      "likes": 0,
+      "member_verified": 0,
+      "created_at": 1797699101617
+    },
+    {
+      "id": 148,
+      "nick": "自游切片",
+      "content": "了了记得好好睡觉少熬夜，天天开心，加油！",
+      "pinned": 0,
+      "likes": 4,
+      "member_verified": 0,
+      "created_at": 1797690905388
+    },
+    {
+      "id": 92,
+      "nick": "敛水巿",
+      "content": "了了天天开心",
+      "pinned": 0,
+      "likes": 0,
+      "member_verified": 1,
+      "created_at": 1797680863150
+    },
+    {
+      "id": 88,
+      "nick": "蛋子的鱼神",
+      "content": "我听我妈的",
+      "pinned": 0,
+      "likes": 0,
+      "member_verified": 0,
+      "created_at": 1797679928778
+    },
+    {
+      "id": 86,
+      "nick": "xyp19x",
+      "content": "想和了了在一起一辈子",
+      "pinned": 0,
+      "likes": 0,
+      "member_verified": 0,
+      "created_at": 1797679768640
+    },
+    {
+      "id": 56,
+      "nick": "传奇边锋卡萨勾",
+      "content": "希望了了宝宝能天天开心，万事胜意，爱你哦！！！",
+      "pinned": 0,
+      "likes": 0,
+      "member_verified": 0,
+      "created_at": 1797667177303
+    },
+    {
+      "id": 44,
+      "nick": "南浩宸",
+      "content": "了了 了了 了了",
+      "pinned": 0,
+      "likes": 2,
+      "member_verified": 0,
+      "created_at": 1797666342665
+    },
+    {
+      "id": 38,
+      "nick": "了一嗷",
+      "content": "了了中午也可以开播，我怕我早晚会爱上你",
+      "pinned": 0,
+      "likes": 1,
+      "member_verified": 0,
+      "created_at": 1797665541675
+    },
+    {
+      "id": 33,
+      "nick": "豪郑吕",
+      "content": "冷知识，我是第一个被了了起外号的i了，你们可以叫我神蛋谢谢喵。",
+      "pinned": 0,
+      "likes": 2,
+      "member_verified": 0,
+      "created_at": 1797664810777
+    },
+    {
+      "id": 9,
+      "nick": "凉凉",
+      "content": "了了是天，了了是地\n不能惹了了生气\n每天夸夸了了\n了了是全世界最好的宝\n照顾了了情绪 给了了打call\n保护了了不被拐走\n永远做了了的小粉丝",
+      "pinned": 0,
+      "likes": 7,
+      "member_verified": 0,
+      "created_at": 1797646497934
+    },
+    {
+      "id": 8,
+      "nick": "了了的泪痣",
+      "content": "bb 我只求你好好睡觉！",
+      "pinned": 0,
+      "likes": 1,
+      "member_verified": 0,
+      "created_at": 1797626273095
+    },
+    {
+      "id": 7,
+      "nick": "iu不错藕",
+      "content": "很开心能赶上你直播的起点，刚开始都会生疏，慢慢来就好，累了就歇，我一直都在。",
+      "pinned": 0,
+      "likes": 2,
+      "member_verified": 0,
+      "created_at": 1797625708989
+    },
+    {
+      "id": 5,
+      "nick": "我真是human",
+      "content": "祝你天天开心了，口水流流了，哈哈",
+      "pinned": 0,
+      "likes": 2,
+      "member_verified": 0,
+      "created_at": 1797624916877
+    }
+  ],
+  "siblings": []
+}

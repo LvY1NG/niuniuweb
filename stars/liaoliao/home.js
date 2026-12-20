@@ -1,0 +1,127 @@
+// 首页首屏以下的内容：今日便签、拍立得写真、公告笔记纸、新人入口，以及入场和视差动效。
+window.BangbangHome = (() => {
+  const {esc, sortNotices, noticeLink, arrow, scribble, heading, enter} = BangbangPages;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const {dir, ornaments} = BangbangPhotos;
+  const photos={
+    flower:{small:'selection-21.webp',text:'花间暖光',at:'50% 38%'},
+    braids:{small:'selection-132.webp',text:'风里的双辫',at:'50% 36%'},
+    city:{small:'selection-28.webp',text:'城市夜色',at:'50% 40%'}
+  };
+  const full=id=>dir+photos[id].small;
+  // 四景的小装饰都在，按 data-scene 只显示当前景那个
+  const ornament = `<div class="m-orn rise" aria-hidden="true"><i></i>${Object.values(ornaments).join('')}<i></i></div>`;
+
+  function polaroid(id, i) {
+    const {text, at, small} = photos[id];
+    return `<button class="m-shot rise" style="--i:${i}" data-photo="${id}" aria-label="看大图：${text}">
+      <span class="m-frame"><img data-drift src="${dir}${small || `photo-${id}-640.webp`}" alt="${text}" style="object-position:${at}" loading="lazy" decoding="async"></span>
+      <span class="m-cap">${text}</span></button>`;
+  }
+
+  // 公告旁边的小便签：挑墙上最近一张短留言（置顶优先，刷屏的重复字跳过），只在桌面显示
+  function wallNote(notes) {
+    const note = (Array.isArray(notes) ? [...notes] : []).sort((a, b) => b.pinned - a.pinned || b.created_at - a.created_at)
+      .find(n => n.content && n.content.length <= 40 && !/^(.{1,4})\1{3,}$/.test(n.content));
+    return `<a class="m-sticky rise" style="--i:2" href="#/wall"><span class="m-sticky-t">${note ? '知了来信' : '墙上还空着'}</span>
+      <q>${esc(note ? note.content : '来贴第一张便签吧')}</q>${note ? `<small>${esc(note.nick)}</small>` : ''}
+      <span class="m-link">去应援墙${arrow}</span></a>`;
+  }
+
+  function home(data) {
+    const scene = document.documentElement.dataset.scene;
+    let {pinned, rest} = sortNotices(Array.isArray(data.star.notices) ? data.star.notices : []);
+
+    return `
+      <p class="m-today rise" aria-live="polite"><span class="m-today-t">了了今天</span><span class="m-today-s"></span></p>
+      <section class="m-photos">
+        ${heading('写真', ``)}
+        <div class="m-row">${['flower','braids','city'].map(polaroid).join('')}</div>
+      </section>
+      ${ornament}
+      <section class="m-words">
+        <h2 class="m-h2 rise">那天的了了${scribble}</h2>
+        <div class="m-letter rise" style="--i:1">
+          ${pinned.map(n => `<div class="m-pin"><p>${esc(n.text)}</p>${noticeLink(n, 'm-link')}</div>`).join('')}
+          ${rest.length ? `<ul>${rest.map(n => `
+            <li><span>${esc([n.date, n.kind === '公告' ? '' : n.kind].filter(Boolean).join(' · ') || '最新')}</span><p>${esc(n.text)} ${noticeLink(n, 'm-link')}</p></li>`).join('')}</ul>`
+            : scene==='dusk'?'<p><b>迟到敬礼</b>　来晚了的了了，先向大家敬了个礼。</p><a class="m-link" href="https://www.bilibili.com/video/BV1hPmXzTERa/?t=1" target="_blank" rel="noopener">看现场 ↗</a>':''}
+        </div>
+        ${wallNote(data.notes)}
+      </section>
+      ${ornament}
+      <a class="m-first" href="#/archive">
+        <span class="m-first-pic rise"><span class="m-frame"><img data-drift src="${dir}passport-cover.webp" srcset="${dir}passport-cover-480.webp 480w, ${dir}passport-cover.webp 800w" sizes="300px" width="800" height="1000" alt="" loading="lazy" decoding="async"></span></span>
+        <span class="m-first-txt rise" style="--i:1"><b>初见了了${scribble}</b><span class="m-link">翻开档案${arrow}</span></span>
+      </a>`;
+  }
+
+  const spell = sec => {
+    const min = Math.max(1, Math.floor(sec / 60)), h = Math.floor(min / 60), m = min % 60;
+    return (h ? h + ' 小时' : '') + (h && m ? ' ' : '') + (m || !h ? m + ' 分' : '');
+  };
+  let live;
+  function today(next = live) {
+    live = next;
+    const el = document.querySelector('.m-today-s');
+    if (!el) return;
+    const on = live?.live_status === 'ON', sec = Number(live?.live_seconds) || 0;
+    const chats = (Number(live?.chats) || 0).toLocaleString('zh-CN');
+    const line = live === undefined ? '正在看看开播了没…'
+      : live === null ? '直播状态暂不可用'
+      : on ? (sec ? `今天已经陪知了 <b>${spell(sec)}</b>` : '刚刚开播啦') + `<i> · </i>弹幕 <b>${chats} 条</b>`
+      : '休息中 · 下次见';
+    const html = line + (live && !on && sec ? `<small>今天已经陪过知了 ${spell(sec)}</small>` : '');
+    el.parentNode.classList.toggle('is-live', on);
+    if (el.shown !== html) el.innerHTML = el.shown = html;
+  }
+
+  // 照片随滚动轻轻错位
+  const nativeDrift = CSS.supports('(animation-timeline:view()) and (animation-range:0px 100svh)');
+  let queued = 0;
+  const sceneLayer = document.querySelector('#home .scene');
+  function drift() {
+    queued = 0;
+    if (reduced.matches || document.body.classList.contains('inside')) return;
+    const h = innerHeight;
+    // Read every visible frame before writing transforms. Keep scroll state off :root.
+    const photos = [];
+    for (const img of document.querySelectorAll('[data-drift]')) {
+      const box = img.parentNode.getBoundingClientRect();
+      if (box.bottom >= -60 && box.top <= h + 60) photos.push([img, (box.top + box.height / 2) / h - .5]);
+    }
+    sceneLayer.style.setProperty('--scrolled', Math.min(1, scrollY / h).toFixed(3));
+    for (const [img, value] of photos) img.style.setProperty('--drift', value.toFixed(3));
+  }
+  function queueDrift() {
+    if (!nativeDrift && !reduced.matches && !document.body.classList.contains('inside')) {
+      queued ||= requestAnimationFrame(drift);
+    }
+  }
+  if (!nativeDrift) {
+    addEventListener('scroll', queueDrift, {passive:true});
+    addEventListener('resize', queueDrift);
+  }
+
+  // 只换了景就只换写真那一段，别的内容不重新入场
+  function paint(view, html, openLightbox) {
+    const next = document.createElement('template');
+    next.innerHTML = html;
+    const old = view.querySelector('.m-photos'), fresh = next.content.querySelector('.m-photos');
+    const others = next.cloneNode(true);
+    others.content.querySelector('.m-photos').remove();
+    const rest = others.innerHTML;
+    if (!old || view.rest !== rest) view.replaceChildren(next.content);
+    view.rest = rest;
+
+    enter(view);
+    // 便签在首屏底边露个头，提示下面还有内容，所以不等滚动就入场
+    requestAnimationFrame(() => view.querySelector('.m-today')?.classList.add('is-in'));
+    const shots = [...view.querySelectorAll('[data-photo]')];
+    const list = shots.map(b => ({title: photos[b.dataset.photo].text, image_url: full(b.dataset.photo)}));
+    shots.forEach((b, i) => b.onclick = () => openLightbox(list[i], list));
+    today();
+    queueDrift();
+  }
+  return {home, paint, today};
+})();
