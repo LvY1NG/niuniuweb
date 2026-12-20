@@ -44,6 +44,11 @@ function clearMotion(){
 function motion(el,frames,ms,delay=0){const a=animate(el,frames,ms,delay);active.push(a);return a}
 async function change(dir){
  peek(-1)
+ // Return the face to view when the switch is used partway down the cover.
+ if(innerWidth<=860&&scrollY>1&&scrollY<m.offsetHeight*.6){
+   window.scrollTo({top:0,behavior:'instant'})
+   m.style.setProperty('--sy','0')
+ }
  const i=target=(target+dir+photos.length)%photos.length,n=++request
  if(i===shown)return
  const img=new Image();img.src=src(i);img.alt=photos[i][2];img.dataset.id=i;img.draggable=false
@@ -85,16 +90,16 @@ async function change(dir){
  }
  motion(m.querySelector('.seal85'),[{scale:1},{scale:.82,opacity:.35},{scale:1,opacity:1}],550,300)
  motion(mark.querySelector('svg'),[{rotate:'0deg'},{rotate:'360deg'}],700)
+ const memory=document.querySelector(".memory")
+ if(memory)motion(memory,[{opacity:1},{opacity:.42,translate:(-side*5)+"px 0",offset:.32},{opacity:1,translate:"0 0"}],760)
  motion(ticket,[{backgroundPosition:'0% 0%'},{backgroundPosition:'100% 0%'}],1100)
 }
-m.onpointerdown=e=>{dragged=false;down=e.target.closest('.switch85,a')?null:[e.clientX,e.clientY]}
+m.onpointerdown=e=>{if(!e.isPrimary||e.button!==0){down=null;return}dragged=false;down=e.target.closest('.switch85,a')?null:[e.clientX,e.clientY]}
 m.onpointercancel=()=>{down=null;dragged=true}
-m.onpointerup=e=>{if(!down)return;const dx=e.clientX-down[0],dy=e.clientY-down[1];down=null;dragged=Math.hypot(dx,dy)>7;if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)*1.3)change(dx<0?1:-1)}
+m.onpointerup=e=>{if(!down||!e.isPrimary)return;const dx=e.clientX-down[0],dy=e.clientY-down[1];down=null;dragged=Math.hypot(dx,dy)>7;if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)*1.3)change(dx<0?1:-1)}
 shot.onclick=e=>{if(!dragged||!e.detail)BangbangLightbox.open({title:photos[shown][2],image_url:src(shown)})}
 document.addEventListener('keydown',e=>{if(e.repeat||!m.offsetWidth||scrollY>m.offsetHeight*.5||document.querySelector('dialog[open]')||e.target.closest('input,textarea,select,[contenteditable],#radio94')||e.altKey||e.ctrlKey)return
 if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();change(e.key==='ArrowRight'?1:-1)}})
-const dust=m.querySelector('.dust85')
-for(let i=0;i<34;i++){let dot=document.createElement('i');dot.style.cssText='left:'+Math.random()*99+'%;top:'+Math.random()*98+'%;--dur:'+(2+Math.random()*5)+'s;--wait:-'+Math.random()*6+'s';dust.append(dot)}
 let x=0,y=0,tx=0,ty=0,frame=0
 function move(){x+=(tx-x)*.105;y+=(ty-y)*.105;m.style.setProperty('--x',x);m.style.setProperty('--y',y);frame=Math.abs(tx-x)+Math.abs(ty-y)>.002?requestAnimationFrame(move):0}
 m.onpointermove=e=>{if(less.matches||e.pointerType!=='mouse')return;tx=2*e.clientX/innerWidth-1;ty=2*e.clientY/innerHeight-1;if(!frame)frame=requestAnimationFrame(move)}

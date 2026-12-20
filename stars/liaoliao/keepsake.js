@@ -1,10 +1,7 @@
 (()=>{
 const $=s=>document.querySelector(s),root=document.documentElement,view=$('#bbView'),home=$('#home'),less=matchMedia('(prefers-reduced-motion: reduce)');
-const marks={};
-for(const [key,idx] of [['H',1],['G',0],['C',3],['C',0],['D',1],['D',0],['E',0],['E',1],['F',0],['F',1]]){
- const look=window.liaoLooks.find(x=>x.k===key);
- if(look)(marks[look.id]??=[]).push([Math.floor(look.ts[idx]),key==='G'?'白裙进门':look.labels[idx]]);
-}
+// 仅收录单独挑选的原片时刻，和桌宠动作采样分开。
+const marks={BV1hPmXzTERa:[[603,'白裙进门']]};
 window.clipMarks=id=>{
  if(!Object.hasOwn(marks,id))return '';
  return '<div class="cueRow">'+marks[id].map(([t,name])=>'<a href="https://www.bilibili.com/video/'+id+'/?t='+t+'" target="_blank" rel="noopener noreferrer"><time>'+String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')+'</time> '+name+'</a>').join('')+'</div>';

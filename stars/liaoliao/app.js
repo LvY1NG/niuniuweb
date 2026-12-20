@@ -84,7 +84,6 @@
     view.shown = null;
   }
 
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   document.addEventListener('portraitchange',()=>{if(state.data && state.route==='home')render()});
   async function load() {
     if (state.loading) return;
@@ -131,8 +130,6 @@
       if(to==='home')load();
     });
   });
-  document.querySelector('.scroll-hint').onclick = () =>
-    (document.querySelector('.m-today') || view)?.scrollIntoView({block: 'start', behavior: reduced.matches ? 'auto' : 'smooth'});
   BangbangWorks.watch(render);
   state.route = parseRoute();
   load();

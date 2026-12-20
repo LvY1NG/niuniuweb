@@ -1,7 +1,7 @@
 (()=>{
 const root=document.documentElement,d=new Date();
 if(d.getMonth()===11&&[24,25].includes(d.getDate()))root.classList.add('holiday');
-document.querySelector('nav [data-route=home]').addEventListener('click',()=>window.scrollTo(0,0));
+document.querySelector('nav [data-route=home]').addEventListener('click',()=>window.scrollTo({top:0,behavior:'instant'}));
 const home=document.querySelector('#home');
 home.addEventListener('pointerleave',()=>home.style.setProperty('--inkshift','0px'));
 const view=document.querySelector('#bbView');

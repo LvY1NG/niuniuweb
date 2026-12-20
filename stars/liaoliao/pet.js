@@ -15,7 +15,7 @@
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const docked = matchMedia('(max-width:860px)');
   const names = Object.fromEntries(window.liaoLooks.map(s=>[s.k,s.title]));
-  Object.assign(names,{G:"白裙长靴",H:"迟到的那天",C:"练舞日",E:"镜框后的笑",A:"白羽绒服",B:"暖白针织",D:"小立领",F:"灰卫衣"});
+  Object.assign(names,{G:"白裙长靴",H:"迟到的那天",C:"练舞日",E:"圆框眼镜",A:"白羽绒服",B:"暖白针织",D:"小立领",F:"灰卫衣"});
   const approved = Object.fromEntries(window.liaoLooks.map(s=>[s.k,s.labels.map((_,i)=>i).filter(i=>!s.hold[i])]));
   const validSeen = x => typeof x==='string' && /^[A-H][0-5]$/.test(x) && approved[x[0]].includes(+x[1]);
   const scenes=dayCycle.pets;
@@ -27,20 +27,19 @@
 
   // ---- 存档：只在这台设备上 ----
   const KEY = dayCycle.petKey;
-  const store = {mode: 'G', mini: docked.matches, seen: [], full: false, said: {}};
+  const store = {mode: 'G', mini: true, seen: [], full: false, said: {}};
   try {
     const old = dayCycle.petState;
 
     if (Object.hasOwn(names, old.mode) || old.mode==='auto') store.mode = old.mode;
     if(approved[store.mode]?.includes(old.rest))store.rest=old.rest;
-    store.mini = docked.matches || old.mini === true;
+
     store.full = old.full === true;
     if (Array.isArray(old.seen)) store.seen = [...new Set(old.seen)].filter(validSeen);
     if (old.said && typeof old.said === 'object') store.said = old.said;
   } catch {}
-  const front=()=>!location.hash||/^#\/?home(?:\?|$)/.test(location.hash);
-  let folded=false,wasHome=front();
-  store.mini=wasHome||docked.matches;
+  const route986=()=>location.hash.split('?')[0]||'#/home';
+  let currentPage986=route986();
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch {} };
 
 
@@ -169,12 +168,12 @@
     return true;
   }
   function chat() {
-    if (isLive && auto('live', AGAIN.live, 1, {say: '了了开播啦！冲！', hold: 12000, href: 'https://www.huya.com/31460383'})) return;
+    if (isLive && auto('live', AGAIN.live, 1, {say: '了了开播了', hold: 4500, href: 'https://www.huya.com/31460383'})) return;
     const d=new Date(), hr=d.getHours();
     if(hr>=1&&hr<5&&auto('late',AGAIN.late,0,{say:'晚安，知了。'}))return;
     if(d.getMonth()===11&&[24,25].includes(d.getDate())&&auto('fest',AGAIN.fest,1,{say:'知了，圣诞快乐！'}))return;
     const page=location.hash.split('/')[1]?.split('?')[0];
-    const lines={archive:'还记得佛山那次见面吗？',clips:'《紧急联络人》，还想听吗？',gallery:'最喜欢哪一张？',wall:'知了，见字如面。'};
+    const lines={archive:'还记得佛山那次见面吗？',gallery:'最喜欢哪一张？',wall:'知了，见字如面。'};
     if(lines[page])auto('page.'+page,AGAIN.page,0,{say:lines[page],hold:3400});
   }
   addEventListener('hashchange', () => setTimeout(chat, 900));
@@ -220,14 +219,16 @@
     try{
       const next=JSON.parse(e.newValue);
       if(!Object.hasOwn(names,next.mode)&&next.mode!=='auto')return;
-      Object.assign(store,{mode:next.mode,mini:!!next.mini,rest:approved[next.mode]?.includes(next.rest)?next.rest:0});
+      Object.assign(store,{mode:next.mode,rest:approved[next.mode]?.includes(next.rest)?next.rest:0});
       if(Array.isArray(next.seen))store.seen=[...new Set([...store.seen,...next.seen])].filter(validSeen);
       show();if(panel.open){fitting=selected();drawPanel();preview(resting())}
     }catch{}
   });
-  const list = panel.querySelector('.pet-list');
+  const list = panel.querySelector('.choices');
+  const glyphs=['M3 7h4c6 0 4 10 10 10h4m-4-4 4 4-4 4M3 17h4q2 0 3-2m4-6q1-2 3-2h4m-4-4 4 4-4 4','M3 11l9-8 9 8M6 9v11h12V9M10 20v-6h4v6','M4 6l8 8 8-8M5 19h14'];
+  list.querySelectorAll('.pet-options button').forEach((b,i)=>b.insertAdjacentHTML('afterbegin','<svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><path d="'+glyphs[i]+'"/></svg>'));
   function drawPanel() {
-    list.innerHTML = Object.keys(names).map(k =>
+    for(const group of list.querySelectorAll(".pet-list"))group.innerHTML = Object.keys(names).filter(k=>!!window.liaoLooks.find(x=>x.k===k).full===group.classList.contains("looks986")).map(k =>
       `<button type="button" data-mode="${k}"><span style="background-image:${thumb(k)};${fitLiaoPet(k,0)}"></span>${names[k]}</button>`).join('');
     choices();drawPoses();
     drawBook();
@@ -270,11 +271,29 @@
     original.textContent='原片 '+String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')+' ↗';
     outfit.style.cssText="background-image:url('"+("AGH".includes(k)?source(k):"/stars/liaoliao/assets/pet-"+k+".webp")+"');background-position:"+spot(i,k)+";"+fitLiaoPet(k,i);
     $('#outfitName').textContent=names[k];$('#expression').textContent=poses[k][i];
-    $('#heart').textContent=fav.includes(k)?'♥ 已收藏':'♡ 收藏';
-    list.querySelectorAll('button').forEach(b=>{b.setAttribute('aria-label',names[b.dataset.mode]);b.setAttribute('aria-pressed',b.dataset.mode===k);b.classList.toggle('liked',fav.includes(b.dataset.mode))});
+    liked986();reveal986();
+    list.querySelectorAll('.pet-list button').forEach(b=>{b.setAttribute('aria-label',names[b.dataset.mode]);b.setAttribute('aria-pressed',b.dataset.mode===k)});
     poseBox.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.act===i));
   }
-  $('#heart').onclick=()=>{fav=fav.includes(fitting)?fav.filter(k=>k!==fitting):[...fav,fitting];try{localStorage.setItem('ll-favs',JSON.stringify(fav))}catch{}preview(action)};
+  const motion986=()=>!document.hidden&&(document.documentElement.hasAttribute('data-preview-motion')||!matchMedia('(prefers-reduced-motion: reduce)').matches);
+  function liked986(){
+    const liked=fav.includes(fitting);
+    $('#heart').textContent=liked?'♥ 已收藏':'♡ 收藏';
+    $('#heart').setAttribute('aria-pressed',liked);
+    list.querySelectorAll('.pet-list button').forEach(b=>b.classList.toggle('liked',fav.includes(b.dataset.mode)));
+  }
+  function reveal986(){
+    if(!panel.open||!motion986())return;
+    for(const el of [outfit,panel.querySelector('.look-caption')]){
+      el.getAnimations().filter(a=>a.id==='preview986').forEach(a=>a.cancel());
+      el.animate([{opacity:.35,translate:'0 5px'},{opacity:1,translate:'0 0'}],{id:'preview986',duration:320,easing:'cubic-bezier(.21,.74,.22,1)'});
+    }
+  }
+  $('#heart').onclick=()=>{
+    fav=fav.includes(fitting)?fav.filter(k=>k!==fitting):[...fav,fitting];
+    try{localStorage.setItem('ll-favs',JSON.stringify(fav))}catch{}
+    liked986();
+  };
   $('#wear').onclick=()=>{clearStory();resetTaps();store.mode=fitting;store.rest=action;save();panel.close();show(action)};
   panel.addEventListener('click', event => {
     if (event.target === panel) return panel.close();
@@ -295,7 +314,7 @@
   }
   poseBox.onclick = event => {
     const b = event.target.closest('[data-act]');
-    if (b) { preview(Number(b.dataset.act)); }
+    if (b && (action!==Number(b.dataset.act)||!film.hidden)) preview(Number(b.dataset.act));
   };
   let drowsy,sleep,anchor=null;
   function pauseIdle(){
@@ -303,10 +322,10 @@
   }
   function resetIdle(){
     pauseIdle();
-    if(!front()||store.mini||panel.open||drag)return;
+    if(store.mini||panel.open||drag)return;
     drowsy=setTimeout(()=>{if(!panel.open&&!drag)pet.classList.add('drowsy931')},10000);
     sleep=setTimeout(()=>{
-      if(!front()||store.mini||drag||panel.open)return;
+      if(store.mini||drag||panel.open)return;
       if(Cicada93.busy||running||count||waiting>performance.now())return resetIdle();
       hide(true);
     },15000);
@@ -362,20 +381,20 @@
     if(Cicada93.busy)Cicada93.cancel();
     if(store.mini){
       Cicada93.shift(true,prepare(source(selected()),'high'),()=>{
-       folded=false;store.mini=false;show();restorePosition();resetIdle();actor.focus({preventScroll:true});
+       store.mini=false;show();restorePosition();resetIdle();actor.focus({preventScroll:true});
       });return;
     }
     resetTaps();
     show();
     warmChoices();
     fitting=selected();drawPanel();preview(resting());
-    pauseIdle();panel.showModal();panel.scrollTop=0;
+    pauseIdle();panel.showModal();panel.scrollTop=0;reveal986();
   };
   function hide(auto=false){
     pauseIdle();clearTimeout(back);
     clearStory();resetTaps();panel.close();
     Cicada93.shift(false,prepare(currentSrc||source(selected())),()=>{
-     folded=!auto;store.mini=true;show();restorePosition();pauseIdle();Cicada93.measure();if(!auto)menu.focus({preventScroll:true});
+     store.mini=true;show();restorePosition();pauseIdle();Cicada93.measure();if(!auto)menu.focus({preventScroll:true});
     });
   }
   panel.querySelector('#petMin').onclick = ()=>hide();
@@ -390,10 +409,16 @@
   }
   function clamp() { if(anchor&&!docked.matches){align();Cicada93.measure();return}if (pet.style.left) place(pet.offsetLeft, pet.offsetTop); else fitBubble(); }
   addEventListener('resize', clamp);
-  docked.addEventListener('change',()=>{home();store.mini=docked.matches||front()||folded;show();resetIdle()});
+  // 跨标签同步造型和图鉴，唤醒状态只在当前页面生效。
+  function sleepOnEntry(){
+    Cicada93.cancel();pauseIdle();clearTimeout(back);resetTaps();
+    if(panel.open)panel.close();
+    store.mini=true;show();restorePosition();Cicada93.measure();
+  }
+  docked.addEventListener('change',()=>{home();if(!panel.open)sleepOnEntry()});
   addEventListener('hashchange',()=>{
-   const next=front();if(next===wasHome)return;wasHome=next;
-   if(!docked.matches){store.mini=next||folded;resetTaps();show();align();Cicada93.measure()}resetIdle()
+    const next=route986();
+    if(next!==currentPage986){currentPage986=next;sleepOnEntry()}
   });
   // 先挪到位，再从原来的地方跑过去
   function glide(move, ms = 700) {
