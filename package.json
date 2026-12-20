@@ -1,0 +1,24 @@
+{
+  "name": "niuniu-cosmos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "牛牛宇宙（NIUNIU COSMOS）：虎牙实时数据看板 + 8 座主播独立内容站 + B站切片自动聚合",
+  "main": "server.mjs",
+  "scripts": {
+    "preview": "node dev-preview.mjs",
+    "preview:liaoliao": "node dev-preview.mjs --liaoliao",
+    "collector": "node collector.mjs",
+    "server": "node server.mjs",
+    "start:api": "node server.mjs",
+    "start:collector": "node collector.mjs"
+  },
+  "dependencies": {
+    "huya-danma-listener": "0.1.6",
+    "pg": "^8.23.1",
+    "to-arraybuffer": "1.0.1",
+    "ws": "8.23.3"
+  },
+  "overrides": {
+    "ws": "8.23.3"
+  }
+}

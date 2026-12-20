@@ -1,0 +1,3952 @@
+// 牛牛宇宙 · NIUNIU COSMOS 社区后端模块（PostgreSQL 16 异步连接池 + 本地图片/视频上传托管 + 多水友管理员 RBAC 协作）
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const __cosmosDir = path.dirname(fileURLToPath(import.meta.url));
+const cardCfgCache = new Map();
+function loadStarCardConfig(slug) {
+  const cleanSlug = String(slug || '').trim().toLowerCase();
+  if (!/^[a-z0-9_-]+$/.test(cleanSlug)) return null;
+  const fp = path.join(__cosmosDir, 'stars', cleanSlug, 'card.json');
+  try {
+    const st = fs.statSync(fp);
+    const cached = cardCfgCache.get(cleanSlug);
+    if (cached && cached.mtimeMs === st.mtimeMs) return cached.val;
+    const raw = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    const out = {};
+    const cov = String(raw && raw.cover || '').trim().replace(/^\/+/, '');
+    if (cov && !cov.includes('..') && !cov.includes('\\') && /^[a-z0-9_./-]+\.(?:jpg|jpeg|png|webp|gif)$/i.test(cov)) {
+      out.cover_url = `/stars/${encodeURIComponent(cleanSlug)}/${cov}`;
+    }
+    const pos = String(raw && raw.cover_position || '').trim();
+    if (pos && /^[a-z0-9%\s.-]{2,32}$/i.test(pos)) {
+      out.cover_position = pos;
+    }
+    const acc = String(raw && raw.accent_color || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(acc)) {
+      out.accent_color = acc;
+    }
+    const rawBuilders = Array.isArray(raw && raw.builders)
+      ? raw.builders
+      : (raw && raw.builder && typeof raw.builder === 'object' ? [raw.builder] : []);
+    if (rawBuilders.length) {
+      const seenB = new Set();
+      const builders = [];
+      for (const b of rawBuilders.slice(0, 20)) {
+        if (!b || typeof b !== 'object') continue;
+        const bName = safeStr(b.name || b.github, 32);
+        const bGh = String(b.github || '').trim().replace(/^@/, '');
+        const bNote = safeStr(b.note, 64);
+        if (!bName) continue;
+        const k = (bGh || bName).toLowerCase();
+        if (seenB.has(k)) continue;
+        seenB.add(k);
+        builders.push({
+          name: bName,
+          github: /^[a-zA-Z0-9-]{1,39}$/.test(bGh) ? bGh : '',
+          note: bNote,
+        });
+      }
+      if (builders.length) {
+        out.builders = builders;
+        out.builder = builders[0];
+      }
+    }
+    cardCfgCache.set(cleanSlug, { mtimeMs: st.mtimeMs, val: out });
+    return out;
+  } catch {
+    cardCfgCache.delete(cleanSlug);
+    return null;
+  }
+}
+
+export const STAR_ROSTER = [
+  {
+    slug: 'dank1ng',
+    room_id: '10188',
+    name: 'DANK1NG',
+    badge_name: '黑心大老板',
+    role: '黑心大老板',
+    category: 'CS2',
+    is_core: 1,
+    orbit_tier: 0,
+    orbit_angle: 205,
+    theme_key: 'core-platinum',
+    accent_color: '#C8963E',
+    tagline: '黑心大老板 · 影子董事长',
+    bio: '牛牛传媒黑心大老板与幕后影子董事长，虎牙实时直播与全维度数据已全面接入。',
+    schedule_text: '不定时空降巡房 / CS2 整活开黑',
+    announcement: '黑心大老板空降巡房中，直达虎牙现场围观。',
+    tags: ['黑心大老板', 'CS2'],
+  },
+  {
+    slug: 'sudi',
+    room_id: '116864',
+    name: 'Karsamzing苏弟',
+    badge_name: 'SU神',
+    role: '牛牛老板',
+    category: '无畏契约',
+    is_core: 1,
+    orbit_tier: 0,
+    orbit_angle: 25,
+    theme_key: 'core-sunrise',
+    accent_color: '#FF6A1A',
+    tagline: '双核恒星 · 牛牛传媒老板 · 指挥舰长',
+    bio: '牛牛宇宙双核恒星之一，牛牛传媒掌门人。苏总指挥舰专属分站正在打造中，实时直播与全维度数据已全面接入。',
+    schedule_text: '晚间常驻 / 无畏契约 & 公会连麦',
+    announcement: '苏总指挥舰专属分站即将启航，敬请期待。',
+    tags: ['双核恒星', '牛牛老板', 'SU神'],
+  },
+  {
+    slug: 'liaoliao',
+    room_id: '31460383',
+    name: '了了【牛牛】',
+    badge_name: 'i了',
+    role: 'CS2 主播',
+    category: 'CS2',
+    is_core: 0,
+    orbit_tier: 1,
+    orbit_angle: 22,
+    theme_key: 'film-zine',
+    accent_color: '#9F2B3F',
+    tagline: '法式胶片画报星 · 清冷氛围感与高能整活并存',
+    bio: '牛牛传媒 CS2 主播，直播间节目效果拉满、金句频出。欢迎 i了 们进来翻看名场面切片、收藏壁纸表情包或在留言墙打卡。',
+    schedule_text: '每日晚间开播（具体以直播间动态为准）',
+    announcement: '欢迎来到「了了」的胶片画报星球！名场面切片、高清壁纸与表情包持续征集中。',
+    tags: ['法式胶片画报', 'i了', 'CS2'],
+  },
+  {
+    slug: 'qiaoqiao',
+    room_id: '31442620',
+    name: '乔乔乔大王',
+    badge_name: 'ihu',
+    role: '无畏契约核心',
+    category: '无畏契约',
+    is_core: 0,
+    orbit_tier: 1,
+    orbit_angle: 145,
+    theme_key: 'cat-cafe',
+    accent_color: '#F45D7A',
+    tagline: '甜酷奶油猫咖星 · 无畏契约元气大王',
+    bio: '牛牛传媒无畏契约人气主播，枪法在线又爱整活。这里收录乔乔的高光切片、水友表情包、高清美图与 ihu 应援留言。',
+    schedule_text: '晚间至深夜档（以实际开播提醒为准）',
+    announcement: '欢迎光临乔乔的奶油猫咖星球！快来投稿你珍藏的表情包和神回切片吧。',
+    tags: ['奶油猫咖漫画', 'ihu', '无畏契约'],
+  },
+  {
+    slug: 'huashengmi',
+    room_id: '31456621',
+    name: '花生米【牛牛】',
+    badge_name: '米崽',
+    role: 'CS2 主播',
+    category: 'CS2',
+    is_core: 0,
+    orbit_tier: 1,
+    orbit_angle: 268,
+    theme_key: 'plush-journal',
+    accent_color: '#D9822B',
+    tagline: '日系毛绒手账星 · 奶油花生治愈小窝',
+    bio: '牛牛传媒 CS2 主播，性格软萌又治愈。欢迎米崽们来翻看直播名场面、挑几张表情包，顺手留下一句应援便签。',
+    schedule_text: '晚间档常驻开播',
+    announcement: '米崽集合！花生米的暖阳手账星球开张啦，欢迎贴便签、投壁纸！',
+    tags: ['日系毛绒手账', '米崽', 'CS2'],
+  },
+  {
+    slug: 'xiaowei',
+    room_id: '31461014',
+    name: '小唯【牛牛】',
+    badge_name: '豆奶',
+    role: 'CS2 主播',
+    category: 'CS2',
+    is_core: 0,
+    orbit_tier: 2,
+    orbit_angle: 68,
+    theme_key: 'sakura-cloud',
+    accent_color: '#EC4899',
+    tagline: '樱粉豆奶云朵星 · 二次元甜妹梦境画廊',
+    bio: '牛牛传媒 CS2 主播，轻甜治愈系直播氛围。豆奶们可以在这里看切片、下壁纸、存表情包，也可以给小唯留言互动。',
+    schedule_text: '晚间常驻开播',
+    announcement: '欢迎飘进小唯的樱粉云朵星球，来给豆奶画廊添一张新壁纸吧！',
+    tags: ['樱粉豆奶云朵', '豆奶', 'CS2'],
+  },
+  {
+    slug: 'bangbang',
+    room_id: '31460373',
+    name: '邦邦【牛牛】',
+    badge_name: 'i邦',
+    role: 'CS2 主播',
+    category: 'CS2',
+    is_core: 0,
+    orbit_tier: 2,
+    orbit_angle: 192,
+    theme_key: 'rose-salon',
+    accent_color: '#E11D48',
+    tagline: '法式玫瑰花园星 · 明艳浪漫的直播画展',
+    bio: '牛牛传媒 CS2 主播，直播氛围明快又有趣。欢迎 i邦 们来逛名场面切片、高清壁纸库与粉丝留言墙。',
+    schedule_text: '晚间常驻开播',
+    announcement: '欢迎步入邦邦的法式玫瑰花园！期待 i邦 们投递更多名场面与美图。',
+    tags: ['法式玫瑰花园', 'i邦', 'CS2'],
+  },
+  {
+    slug: 'liyuxuan',
+    room_id: '25294100',
+    name: '鲤鱼炫【牛牛】',
+    badge_name: '电饭煲',
+    role: 'CS2 主播',
+    category: 'CS2',
+    is_core: 0,
+    orbit_tier: 2,
+    orbit_angle: 315,
+    theme_key: 'warm-zine',
+    accent_color: '#EA580C',
+    tagline: '暖调日杂烟火星 · 温柔治愈的电饭煲生活志',
+    bio: '牛牛传媒 CS2 主播，温柔又有烟火气的日常聊天与游戏直播。欢迎各位电饭煲常来逛逛切片、表情包和留言墙。',
+    schedule_text: '晚间不定期开播',
+    announcement: '电饭煲开饭啦！欢迎向鲤鱼炫的生活志星球投喂美食美图与名场面切片。',
+    tags: ['暖调日杂生活志', '电饭煲', 'CS2'],
+  },
+  {
+    slug: 'kevin',
+    room_id: '30279668',
+    name: '凯文KING【牛牛】',
+    badge_name: '凯文',
+    role: 'CS2 主播',
+    category: 'CS2',
+    is_core: 0,
+    orbit_tier: 3,
+    orbit_angle: 112,
+    theme_key: 'anime-striker',
+    accent_color: '#2563EB',
+    tagline: '白蓝热血日漫星 · 干净利落的竞技主场',
+    bio: '牛牛传媒 CS2 男生主播，操作利落、直播间干货与梗齐飞。这里收录凯文的高能操作切片、水友梗百科与留言板。',
+    schedule_text: '晚间常驻开播',
+    announcement: '欢迎来到凯文KING的热血竞技主场！欢迎投稿精彩操作切片与直播间名梗。',
+    tags: ['白蓝热血日漫', '凯文', 'CS2'],
+  },
+  {
+    slug: 'xiaoshuang',
+    room_id: '31460449',
+    name: '小爽【牛牛】',
+    badge_name: '爽儿',
+    role: 'CS2 主播',
+    category: 'CS2',
+    is_core: 0,
+    orbit_tier: 3,
+    orbit_angle: 238,
+    theme_key: 'sky-blossom',
+    accent_color: '#0EA5E9',
+    tagline: '晴空樱花日记星 · 夏日汽水般的元气宇宙',
+    bio: '牛牛传媒 CS2 主播，元气清澈、直播间互动感满满。欢迎爽儿们来补课名场面切片、逛表情包库和留下应援留言。',
+    schedule_text: '晚间不定期开播',
+    announcement: '晴空万里！欢迎来到小爽的夏日樱花日记星球，留下一句气泡应援吧！',
+    tags: ['晴空樱花日记', '爽儿', 'CS2'],
+  },
+];
+
+export const STAR_BY_SLUG = new Map(STAR_ROSTER.map((s) => [s.slug, s]));
+export const STAR_BY_ROOM = new Map(STAR_ROSTER.map((s) => [s.room_id, s]));
+
+const MAX_JSON_BODY = 12 * 1024 * 1024; // 12MB（支持最大 8MB 图片 base64 上传）
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const SESSION_TTL_MS = 14 * 24 * 3600 * 1000;
+const MEMBER_SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
+const HUYA_CODE_TTL_MS = 5 * 60 * 1000;
+const HUYA_RESET_COOLDOWN_MS = 60 * 1000;
+const PRIVACY_CACHE_TTL_MS = 15 * 1000;
+const CAPTCHA_MAX = 5000;
+const CAPTCHA_TTL_MS = 5 * 60 * 1000;
+const MAX_SCRYPT_CONCURRENCY = 4;
+const MAX_SCRYPT_QUEUE = 16;
+const scryptAsync = promisify(crypto.scrypt);
+let scryptActive = 0;
+const scryptQueue = [];
+
+function withScryptSlot(fn) {
+  return new Promise((resolve, reject) => {
+    const run = async () => {
+      scryptActive++;
+      try {
+        resolve(await fn());
+      } catch (e) {
+        reject(e);
+      } finally {
+        scryptActive--;
+        const next = scryptQueue.shift();
+        if (next) next();
+      }
+    };
+    if (scryptActive < MAX_SCRYPT_CONCURRENCY) {
+      run();
+    } else if (scryptQueue.length < MAX_SCRYPT_QUEUE) {
+      scryptQueue.push(run);
+    } else {
+      const err = new Error('SCRYPT_BUSY');
+      err.code = 'SCRYPT_BUSY';
+      reject(err);
+    }
+  });
+}
+
+async function hashPassword(plain) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = await withScryptSlot(() => scryptAsync(String(plain), salt, 64));
+  return `scrypt$${salt}$${derived.toString('hex')}`;
+}
+
+async function verifyPassword(plain, stored) {
+  const parts = String(stored || '').split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, hex] = parts;
+  let derived;
+  try {
+    derived = await withScryptSlot(() => scryptAsync(String(plain), salt, 64));
+  } catch (e) {
+    if (e && e.code === 'SCRYPT_BUSY') throw e;
+    return false;
+  }
+  try {
+    const target = Buffer.from(hex, 'hex');
+    if (derived.length !== target.length) return false;
+    return crypto.timingSafeEqual(derived, target);
+  } catch {
+    return false;
+  }
+}
+
+const RESERVED_USER_PREFIXES = ['admin', 'root', 'system', 'super_admin', '官方', '管理员', '神秘水友'];
+const MEMBER_USERNAME_RE = /^[\u4e00-\u9fa5a-zA-Z0-9_]{3,24}$/;
+const MEMBER_CTRL_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
+function normalizeMemberUsername(raw) {
+  const normalized = String(raw == null ? '' : raw).normalize('NFKC').replace(MEMBER_CTRL_RE, '').trim();
+  const len = Array.from(normalized).length;
+  if (len < 3 || len > 24 || !MEMBER_USERNAME_RE.test(normalized)) {
+    return { ok: false, error: '用户名须为 3–24 位中英文、数字或下划线' };
+  }
+  const lower = normalized.toLowerCase();
+  for (const prefix of RESERVED_USER_PREFIXES) {
+    if (lower.startsWith(prefix.toLowerCase())) {
+      return { ok: false, error: '该用户名为系统保留前缀，请更换其他名称' };
+    }
+  }
+  return { ok: true, username: normalized, username_lower: lower };
+}
+
+function validateMemberPassword(raw) {
+  const pw = String(raw == null ? '' : raw);
+  if (pw.length < 6 || pw.length > 72) {
+    return { ok: false, error: '密码长度须为 6–72 位字符' };
+  }
+  return { ok: true, password: pw };
+}
+
+function sanitizeMember(row) {
+  if (!row) return null;
+  const huyaUid = row.huya_uid ? String(row.huya_uid) : null;
+  const lbVis = ['anonymous', 'masked', 'public'].includes(String(row.leaderboard_visibility))
+    ? String(row.leaderboard_visibility)
+    : 'anonymous';
+  return {
+    id: Number(row.id),
+    username: String(row.username),
+    display_name: String(row.display_name || row.username),
+    huya_uid: huyaUid,
+    huya_nick: String(row.huya_nick || ''),
+    huya_avatar: String(row.huya_avatar || ''),
+    bound: Boolean(huyaUid),
+    bound_at: Number(row.bound_at) || 0,
+    leaderboard_visibility: lbVis,
+    profile_public: Number(row.profile_public) === 1,
+    created_at: Number(row.created_at) || 0,
+    last_login_at: Number(row.last_login_at) || 0,
+  };
+}
+
+function detectImageType(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  // PNG
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) {
+    return { ext: '.png', ct: 'image/png' };
+  }
+  // JPEG
+  if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) {
+    return { ext: '.jpg', ct: 'image/jpeg' };
+  }
+  // GIF
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return { ext: '.gif', ct: 'image/gif' };
+  }
+  // WebP
+  if (
+    buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+    buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+  ) {
+    return { ext: '.webp', ct: 'image/webp' };
+  }
+  return null;
+}
+
+function safeStr(v, maxLen = 200) {
+  return Array.from(String(v == null ? '' : v).trim()).slice(0, maxLen).join('');
+}
+
+function hashClientIp(ip) {
+  return crypto.createHash('sha1').update(String(ip || 'unknown')).digest('hex').slice(0, 12);
+}
+
+// 轻量内容防线：拦截广告引流、灰黑产违禁词与手机号/身份证隐私泄露
+const SPAM_AD_RE = /(加微|加v|威信|v信|微信号|wx[:：\s]*[a-z0-9_-]{5,}|代刷|代充|刷钻|外挂|透视自瞄|辅助软件|博彩|赌博|时时彩|棋牌代理|菠菜|裸聊|约炮|色情|刷单|兼职日结|网贷|办证|代开发票|telegram|t\.me\/|qq群\s*\d{6,}|加群\s*\d{6,})/i;
+const PHONE_LEAK_RE = /(?<!\d)1[3-9]\d{9}(?!\d)/;
+const IDCARD_LEAK_RE = /(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)/;
+const UNSAFE_URL_RE = /(?:https?:\/\/|www\.)\S+/i;
+
+function checkSubmissionSafety(fields, opts = {}) {
+  const joined = fields.map((x) => String(x || '')).join(' ');
+  const compact = joined.replace(/[\s\-_.*·•|\/\\]+/g, '');
+  if (SPAM_AD_RE.test(joined) || SPAM_AD_RE.test(compact)) {
+    return { ok: false, error: '内容包含疑似广告引流或违规词，请修改后再提交' };
+  }
+  if (PHONE_LEAK_RE.test(joined) || IDCARD_LEAK_RE.test(joined)) {
+    return { ok: false, error: '为保护隐私，请勿在公开投稿中包含手机号或身份证号' };
+  }
+  if (!opts.allowUrl && UNSAFE_URL_RE.test(joined)) {
+    return { ok: false, error: '应援留言/梗百科暂不支持附带外部网址链接哦' };
+  }
+  return { ok: true };
+}
+
+function safeHttpUrl(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return u.toString().slice(0, 800);
+  } catch {
+    return '';
+  }
+}
+
+function safeClipUrl(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  if (s.startsWith('/uploads/') && !s.includes('..') && !s.includes('\\') && /\.(?:mp4|webm)$/i.test(s)) return s.slice(0, 200);
+  return safeHttpUrl(s);
+}
+
+function safeImageUrl(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  if (s.startsWith('/uploads/') && !s.includes('..') && !s.includes('\\')) return s.slice(0, 200);
+  if (s.startsWith('/assets/') && !s.includes('..') && !s.includes('\\')) return s.slice(0, 200);
+  return safeHttpUrl(s);
+}
+
+function normalizeContributorLink(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  if (/^(?:space\.bilibili\.com|b23\.tv|www\.bilibili\.com|live\.bilibili\.com|www\.huya\.com|www\.douyin\.com|github\.com|weibo\.com)\//i.test(s)) {
+    return safeHttpUrl(`https://${s}`);
+  }
+  return safeHttpUrl(s);
+}
+
+function detectContributorLinkLabel(url, explicit) {
+  const custom = safeStr(explicit, 20);
+  if (custom) return custom;
+  const s = String(url || '').trim();
+  if (!s) return '';
+  try {
+    const host = new URL(s).hostname.toLowerCase();
+    if (host === 'b23.tv' || host === 'bilibili.com' || host.endsWith('.bilibili.com')) return 'B站主页';
+    if (host === 'huya.com' || host.endsWith('.huya.com')) return '虎牙直播间';
+    if (host === 'douyin.com' || host.endsWith('.douyin.com')) return '抖音主页';
+    if (host === 'weibo.com' || host.endsWith('.weibo.com')) return '微博主页';
+    if (host === 'github.com' || host.endsWith('.github.com')) return 'GitHub';
+    return '个人主页';
+  } catch {
+    return '';
+  }
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function isHttpsReq(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https' || Boolean(req.socket && req.socket.encrypted);
+}
+
+function buildCookie(name, val, maxAgeSec, req, pathStr = '/') {
+  const sec = isHttpsReq(req) ? '; Secure' : '';
+  return `${name}=${encodeURIComponent(String(val == null ? '' : val))}; Path=${pathStr}; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${sec}`;
+}
+
+function extractUrlHost(raw) {
+  try {
+    return new URL(String(raw || '')).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function verifySameOriginPost(req, res, sendJson) {
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  const origin = String(req.headers.origin || '').trim();
+  const referer = String(req.headers.referer || '').trim();
+  const hasBody = Number(req.headers['content-length'] || 0) > 0;
+
+  if (origin) {
+    const originHost = extractUrlHost(origin);
+    if (!originHost || !reqHost || originHost !== reqHost) {
+      sendJson(res, 403, { error: '非法跨站请求' });
+      return false;
+    }
+  } else if (referer) {
+    const refHost = extractUrlHost(referer);
+    if (!refHost || !reqHost || refHost !== reqHost) {
+      sendJson(res, 403, { error: '非法跨站请求' });
+      return false;
+    }
+  } else if (!ct.includes('application/json')) {
+    sendJson(res, 403, { error: '非法跨站请求' });
+    return false;
+  }
+
+  if (hasBody && !ct.includes('application/json')) {
+    sendJson(res, 403, { error: '非法跨站请求' });
+    return false;
+  }
+  return true;
+}
+
+function readJsonBody(req, maxBytes = MAX_JSON_BODY) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!chunks.length) { resolve({}); return; }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new Error('INVALID_JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function safeJsonParse(raw, fallback) {
+  try { return JSON.parse(raw); } catch { return fallback; }
+}
+
+function detectPlatform(urlStr) {
+  const s = String(urlStr || '').toLowerCase();
+  if (s.includes('bilibili.com') || s.includes('b23.tv')) return 'bilibili';
+  if (s.includes('douyin.com') || s.includes('iesdouyin.com')) return 'douyin';
+  if (s.includes('huya.com')) return 'huya';
+  if (s.includes('xiaohongshu.com') || s.includes('xhslink.com')) return 'xhs';
+  return 'other';
+}
+
+export async function createCosmosService({ db, dataDir, log, getLiveOverviewToday, getLivePulse, getUserChatCountInRoom, checkRateLimit, getClientIp, onHiddenUidsChange, onPrivacyStateChange }) {
+  const notifyPrivacyChange = (opts = {}) => {
+    if (typeof onPrivacyStateChange === 'function') {
+      onPrivacyStateChange(opts);
+    } else if (typeof onHiddenUidsChange === 'function') {
+      onHiddenUidsChange(opts);
+    }
+  };
+  const uploadsDir = path.join(dataDir, 'uploads');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(uploadsDir, { recursive: true });
+
+  const biliCacheDir = path.join(uploadsDir, 'bili_cache');
+  fs.mkdirSync(biliCacheDir, { recursive: true });
+  const ghAvatarDir = path.join(uploadsDir, 'gh_avatars');
+  fs.mkdirSync(ghAvatarDir, { recursive: true });
+
+  // ---------- 开源共建者贡献榜（1 小时缓存 + 站内 GitHub 头像代理） ----------
+  const GH_REPO = 'Soonkeira/niuniuweb';
+  const GH_CACHE_TTL_MS = 3600 * 1000;
+  let ghContribCache = { at: 0, list: [] };
+  let ghContribInFlight = null;
+
+  async function fetchGithubContributorsCached() {
+    const nowMs = Date.now();
+    if (ghContribCache.list.length && (nowMs - ghContribCache.at) < GH_CACHE_TTL_MS) {
+      return ghContribCache.list;
+    }
+    if (!ghContribInFlight) {
+      ghContribInFlight = (async () => {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 6000);
+        try {
+          const r = await fetch(`https://api.github.com/repos/${GH_REPO}/contributors?per_page=30`, {
+            signal: ctrl.signal,
+            headers: {
+              'Accept': 'application/vnd.github+json',
+              'User-Agent': 'niuniu-cosmos-contributors',
+            },
+          });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const arr = await r.json();
+          if (Array.isArray(arr) && arr.length) {
+            const clean = arr
+              .filter((x) => x && x.login && x.type !== 'Bot')
+              .map((x) => ({
+                login: String(x.login),
+                contributions: Number(x.contributions) || 0,
+                html_url: `https://github.com/${encodeURIComponent(String(x.login))}`,
+              }));
+            ghContribCache = { at: Date.now(), list: clean };
+          }
+        } catch {
+          // 保持旧缓存或走本地 card.json 兜底
+        } finally {
+          clearTimeout(t);
+          ghContribInFlight = null;
+        }
+        return ghContribCache.list;
+      })();
+    }
+    if (ghContribCache.list.length) return ghContribCache.list;
+    return ghContribInFlight;
+  }
+
+  async function buildContributorsList(stars) {
+    const [ghList, manualRows] = await Promise.all([
+      fetchGithubContributorsCached(),
+      db.qAll('SELECT * FROM community_contributors ORDER BY sort_order ASC, id ASC').catch(() => []),
+    ]);
+    const byLogin = new Map();
+    const avVer = Math.floor(Date.now() / 3600000);
+    const ensure = (login, displayName) => {
+      const key = String(login || displayName || '').toLowerCase();
+      if (!key) return null;
+      let cur = byLogin.get(key);
+      if (!cur) {
+        const validGh = /^[a-zA-Z0-9-]{1,39}$/.test(String(login || '')) ? String(login) : '';
+        cur = {
+          login: validGh || String(displayName || ''),
+          name: String(displayName || validGh || ''),
+          github: validGh,
+          html_url: validGh ? `https://github.com/${encodeURIComponent(validGh)}` : '',
+          link_label: validGh ? 'GitHub' : '',
+          link_url_2: '',
+          link_label_2: '',
+          github_url: validGh ? `https://github.com/${encodeURIComponent(validGh)}` : '',
+          avatar_proxy: validGh ? `/api/gh-avatar/${encodeURIComponent(validGh)}?v=${avVer}` : '/assets/logo.png',
+          contributions: 0,
+          role: '社区共建者',
+          note: '',
+          stars: [],
+          is_founder: false,
+          is_manual: false,
+          sort_order: 100,
+          hidden: false,
+        };
+        byLogin.set(key, cur);
+      }
+      return cur;
+    };
+
+    const founder = ensure('Soonkeira', 'Soonkeira');
+    founder.is_founder = true;
+    founder.sort_order = 0;
+    founder.role = '项目发起 · 全栈架构';
+    founder.note = '牛牛宇宙框架、实时数据中心与开源维护';
+
+    for (const g of ghList) {
+      const item = ensure(g.login, g.login);
+      if (item) {
+        item.contributions = Math.max(item.contributions, Number(g.contributions) || 0);
+      }
+    }
+
+    for (const st of stars) {
+      if (st.is_core) continue;
+      const bList = Array.isArray(st.builders) && st.builders.length ? st.builders : (st.builder ? [st.builder] : []);
+      if (!bList.length) continue;
+      const cleanStarName = String(st.name || st.slug).replace(/【牛牛】/g, '');
+      for (const b of bList) {
+        if (!b || !b.name) continue;
+        const item = ensure(b.github || b.name, b.name);
+        if (!item) continue;
+        if (!item.stars.some((x) => x.slug === st.slug)) {
+          item.stars.push({
+            slug: st.slug,
+            name: cleanStarName,
+            accent_color: st.card_accent_color || st.accent_color || '#FF6A1A',
+          });
+        }
+        if (!item.is_founder) {
+          item.role = item.stars.length > 1
+            ? `${item.stars[0].name} 等 ${item.stars.length} 站共建`
+            : `${cleanStarName} 独立站共建`;
+          if (b.note) {
+            const notes = item.note ? item.note.split(' · ') : [];
+            if (!notes.includes(b.note)) notes.push(b.note);
+            item.note = notes.slice(0, 3).join(' · ');
+          }
+        }
+      }
+    }
+
+    for (const row of manualRows) {
+      const mName = safeStr(row.name, 32);
+      if (!mName) continue;
+      const rawGh = String(row.github || '').trim().replace(/^@/, '');
+      const validGh = /^[a-zA-Z0-9-]{1,39}$/.test(rawGh) ? rawGh : '';
+      let item = null;
+      if (validGh) {
+        item = ensure(validGh, mName);
+      } else {
+        const nameKey = mName.toLowerCase();
+        if (byLogin.has(nameKey) && !byLogin.get(nameKey).is_founder) {
+          item = byLogin.get(nameKey);
+        } else {
+          const mKey = `manual:${row.id}`;
+          item = {
+            login: mName,
+            name: mName,
+            github: '',
+            html_url: '',
+            link_label: '',
+            link_url_2: '',
+            link_label_2: '',
+            github_url: '',
+            avatar_proxy: '/assets/logo.png',
+            contributions: 0,
+            role: '社区共建者',
+            note: '',
+            stars: [],
+            is_founder: false,
+            is_manual: true,
+            sort_order: 100,
+            hidden: false,
+          };
+          byLogin.set(mKey, item);
+        }
+      }
+      if (!item) continue;
+      item.is_manual = true;
+      item.name = mName;
+      if (Number(row.hidden) === 1) {
+        item.hidden = true;
+        continue;
+      }
+      const mRole = safeStr(row.role, 40);
+      if (mRole) item.role = mRole;
+      const mNote = safeStr(row.note, 200);
+      if (mNote) item.note = mNote;
+      const mSort = Number(row.sort_order);
+      if (Number.isFinite(mSort)) item.sort_order = Math.trunc(mSort);
+      const mAvatar = safeImageUrl(row.avatar_url);
+      if (mAvatar) {
+        item.avatar_proxy = mAvatar;
+      } else if (validGh && (!item.avatar_proxy || item.avatar_proxy === '/assets/logo.png')) {
+        item.avatar_proxy = `/api/gh-avatar/${encodeURIComponent(validGh)}?v=${avVer}`;
+      }
+      const mLink = normalizeContributorLink(row.link_url);
+      if (mLink) {
+        item.html_url = mLink;
+        item.link_label = detectContributorLinkLabel(mLink, row.link_label);
+      } else if (validGh) {
+        item.html_url = `https://github.com/${encodeURIComponent(validGh)}`;
+        item.link_label = safeStr(row.link_label, 20) || 'GitHub';
+      }
+      const mLink2 = normalizeContributorLink(row.link_url_2);
+      if (mLink2) {
+        item.link_url_2 = mLink2;
+        item.link_label_2 = detectContributorLinkLabel(mLink2, row.link_label_2);
+      }
+      item.github_url = validGh ? `https://github.com/${encodeURIComponent(validGh)}` : '';
+    }
+
+    return Array.from(byLogin.values())
+      .filter((x) => !x.hidden)
+      .sort((a, b) => {
+        if (a.is_founder !== b.is_founder) return a.is_founder ? -1 : 1;
+        const aIsGh = a.contributions > 0 || Boolean(a.github);
+        const bIsGh = b.contributions > 0 || Boolean(b.github);
+        if (aIsGh !== bIsGh) return aIsGh ? -1 : 1;
+        if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+        if (b.stars.length !== a.stars.length) return b.stars.length - a.stars.length;
+        return b.contributions - a.contributions;
+      });
+  }
+
+  async function serveGithubAvatar(req, res, rawLogin) {
+    const login = String(rawLogin || '').trim();
+    if (!/^[a-zA-Z0-9-]{1,39}$/.test(login)) {
+      res.writeHead(400, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    const cacheFile = path.join(ghAvatarDir, `${login.toLowerCase()}.img`);
+    try {
+      const st = fs.statSync(cacheFile);
+      if (st.isFile() && st.size > 100 && (Date.now() - st.mtimeMs) < 3600 * 1000) {
+        const buf = fs.readFileSync(cacheFile);
+        const info = detectImageType(buf);
+        const etag = `"ghav-${crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12)}"`;
+        res.writeHead(200, {
+          'Content-Type': (info && info.ct) || 'image/png',
+          'Content-Length': buf.length,
+          'ETag': etag,
+          'Cache-Control': 'public, max-age=600, must-revalidate',
+        });
+        res.end(req.method === 'HEAD' ? undefined : buf);
+        return;
+      }
+    } catch {}
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const upstream = await fetch(`https://github.com/${encodeURIComponent(login)}.png?size=120`, {
+        signal: ctrl.signal,
+        redirect: 'follow',
+        headers: { 'User-Agent': 'niuniu-cosmos-avatar' },
+      });
+      if (!upstream.ok) {
+        res.writeHead(302, { Location: '/assets/logo.png', 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      const info = detectImageType(buf);
+      if (!info || buf.length > 512 * 1024) {
+        res.writeHead(302, { Location: '/assets/logo.png', 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      try { fs.writeFileSync(cacheFile, buf); } catch {}
+      const etag = `"ghav-${crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12)}"`;
+      res.writeHead(200, {
+        'Content-Type': info.ct,
+        'Content-Length': buf.length,
+        'ETag': etag,
+        'Cache-Control': 'public, max-age=600, must-revalidate',
+      });
+      res.end(req.method === 'HEAD' ? undefined : buf);
+    } catch {
+      res.writeHead(302, { Location: '/assets/logo.png', 'Cache-Control': 'no-store' });
+      res.end();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function defaultModulesFor(row) {
+    const cleanName = String(row.name || '').replace(/【牛牛】/g, '');
+    const cat = row.category || 'CS2';
+    const badge = row.badge_name || '水友';
+    const schedule = [
+      { day: '周一', time: '20:00 - 23:30', content: `${cat} 日常排位 / 互动`, off: false },
+      { day: '周二', time: '20:00 - 23:30', content: `${cat} 娱乐开黑 / 弹幕整活`, off: false },
+      { day: '周三', time: '20:00 - 23:30', content: `${cat} 上分冲刺`, off: false },
+      { day: '周四', time: '休', content: '固定休息（以公告为准）', off: true },
+      { day: '周五', time: '20:00 - 24:00', content: '周末狂欢场 / 组排连麦', off: false },
+      { day: '周六', time: '19:30 - 24:00', content: `${cat} 水友赛 / 节目效果`, off: false },
+      { day: '周日', time: '20:00 - 23:30', content: '轻松聊天局 / 复盘总结', off: false },
+    ];
+    const notices = [
+      { date: '置顶', kind: '活动', text: row.announcement || `欢迎来到 ${cleanName} 主页！名场面切片、高清写真与表情包持续征集中。`, link: '#/submit', link_text: '去投稿' },
+      { date: '常驻', kind: '公告', text: `${row.schedule_text || '晚间常驻开播'}，临时请假或加播将第一时间更新在这里。`, link: '#/wall', link_text: '去留言' },
+    ];
+    const persona = [
+      { title: `${cat} 实力担当`, desc: `牛牛传媒 ${cat} 频道核心主播，日常操作与直播间互动节奏感十足。`, quote: `「欢迎来到 ${cleanName} 直播间！」` },
+      { title: `粉丝牌 · ${badge}`, desc: `弹幕氛围融洽又爱整活，新来的朋友刷几句就能快速融入 ${badge} 大家庭。`, quote: `「${badge} 集合，今天不准提前下班！」` },
+      { title: '高能节目效果', desc: '无论是逆风翻盘还是欢乐整活，名场面切片和表情包都持续更新在站点里。', quote: '「这波切片素材有了！」' },
+    ];
+    const milestones = [
+      { year: 'CHAPTER 01', date: '加入牛牛', title: '加入牛牛传媒', desc: `正式亮相虎牙 ${row.room_id} 直播间，开启 ${cat} 直播之旅。`, stamp: 'ORIGIN' },
+      { year: 'CHAPTER 02', date: '粉丝集结', title: `${badge} 粉丝牌成长`, desc: '直播间弹幕活跃度持续攀升，形成独具特色的黑话与互动文化。', stamp: 'GROWING' },
+      { year: 'NOW', date: '主页上线', title: '牛牛宇宙专属主页上线', desc: '实时接入虎牙数据看板，名场面放映室、写真画廊与应援墙正式开放。', stamp: 'LIVE NOW' },
+    ];
+    return { schedule, notices, persona, milestones };
+  }
+
+  // 1. 初始化 10 位主播默认档案（幂等，不覆盖管理员已修改内容）
+  const now = Date.now();
+  for (const s of STAR_ROSTER) {
+    await db.qRun(
+      `INSERT INTO star_profiles (
+         slug, room_id, name, badge_name, role, category, is_core, orbit_tier, orbit_angle,
+         theme_key, accent_color, tagline, bio, schedule_text, announcement, tags_json, cover_url, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+       ON CONFLICT (slug) DO NOTHING`,
+      s.slug, s.room_id, s.name, s.badge_name, s.role, s.category, s.is_core, s.orbit_tier, s.orbit_angle,
+      s.theme_key, s.accent_color, s.tagline, s.bio, s.schedule_text, s.announcement,
+      JSON.stringify(s.tags || []), now
+    );
+  }
+
+  // 2. 初始化总站长账号（仅当 admin_users 为空时创建一次）
+  const adminCountRow = await db.qGet('SELECT COUNT(*) AS c FROM admin_users');
+  if (!adminCountRow || Number(adminCountRow.c) === 0) {
+    const initUser = safeStr(process.env.COSMOS_ADMIN_USER || 'admin', 32) || 'admin';
+    const initPass = String(process.env.COSMOS_ADMIN_PASSWORD || '').trim() || crypto.randomBytes(9).toString('base64url');
+    await db.qRun(
+      `INSERT INTO admin_users (username, display_name, password_hash, role, allowed_stars, disabled, created_at)
+       VALUES (?, ?, ?, 'super_admin', '["*"]', 0, ?)`,
+      initUser, '牛牛宇宙总站长', await hashPassword(initPass), now
+    );
+    const credFile = path.join(dataDir, '.cosmos_init_admin.txt');
+    try {
+      fs.writeFileSync(credFile, `username=${initUser}\npassword=${initPass}\ncreated_at=${new Date(now).toISOString()}\n`, { mode: 0o600 });
+    } catch {}
+    log(`[cosmos] initialized super_admin account "${initUser}" (credentials saved to ${credFile})`);
+  }
+
+  // 2.5 幂等初始化隐私策略与高光回放 HMAC 密钥
+  await db.qRun(
+    "INSERT INTO meta (key, value) VALUES ('privacy_revenue_policy', 'admin_only') ON CONFLICT(key) DO NOTHING"
+  );
+  await db.qRun(
+    "INSERT INTO meta (key, value) VALUES ('replay_hmac_secret', ?) ON CONFLICT(key) DO NOTHING",
+    crypto.randomBytes(32).toString('hex')
+  );
+
+  // 3. 首发示例应援留言（仅当 wall_notes 为空时写入 3 条欢迎语，避免空页冷启动）
+  const noteCountRow = await db.qGet('SELECT COUNT(*) AS c FROM wall_notes');
+  if (!noteCountRow || Number(noteCountRow.c) === 0) {
+    const seedNotes = [
+      ['liaoliao', '牛牛宇宙值班员', '欢迎来到「了了」的法式胶片画报星球！名场面切片、高清壁纸和表情包正在火热征集中，快来留下你的第一张应援信签吧！', 12, now - 600000],
+      ['qiaoqiao', '牛牛宇宙值班员', '欢迎光临乔乔乔大王的奶油猫咖星球！ihu 们可以在这里翻梗、收表情包，也可以直接免注册留一句话上墙！', 9, now - 540000],
+      ['huashengmi', '牛牛宇宙值班员', '米崽集合！花生米的暖阳手账星球开张啦，欢迎贴便签、分享可爱壁纸和名场面！', 8, now - 480000],
+    ];
+    for (const sn of seedNotes) {
+      await db.qRun(
+        `INSERT INTO wall_notes (star_slug, nick, huya_uid, content, pinned, likes, status, created_at)
+         VALUES (?, ?, '', ?, 1, ?, 'approved', ?)`,
+        ...sn
+      );
+    }
+  }
+
+  // ---------- 辅助函数 ----------
+  async function addAudit(admin, action, targetType, targetId, detail) {
+    try {
+      await db.qRun(
+        `INSERT INTO audit_logs (admin_id, admin_name, action, target_type, target_id, detail, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        admin.id, admin.display_name || admin.username, action, targetType, String(targetId || ''), safeStr(detail, 240), Date.now()
+      );
+    } catch {}
+  }
+
+  async function getAdminFromReq(req) {
+    const cookies = parseCookies(req);
+    const token = String(cookies.nn_admin_sid || '').trim();
+    if (!token || token.length < 20) return null;
+    const row = await db.qGet(
+      `SELECT s.token, s.expires_at, u.id, u.username, u.display_name, u.role, u.allowed_stars, u.disabled
+       FROM admin_sessions s
+       JOIN admin_users u ON u.id = s.admin_id
+       WHERE s.token = ?`,
+      token
+    );
+    if (!row) return null;
+    if (Number(row.disabled) || Number(row.expires_at) < Date.now()) {
+      try { await db.qRun('DELETE FROM admin_sessions WHERE token = ?', token); } catch {}
+      return null;
+    }
+    const allowed = safeJsonParse(row.allowed_stars, []);
+    return {
+      id: Number(row.id),
+      username: String(row.username),
+      display_name: String(row.display_name),
+      role: String(row.role),
+      allowed_stars: Array.isArray(allowed) ? allowed : [],
+      token: String(row.token),
+    };
+  }
+
+  async function getMemberFromReq(req) {
+    const cookies = parseCookies(req);
+    const token = String(cookies.nn_member_sid || '').trim();
+    if (!token || token.length < 20) return null;
+    const row = await db.qGet(
+      `SELECT s.token, s.expires_at,
+              u.id, u.username, u.username_lower, u.display_name,
+              u.huya_uid, u.huya_nick, u.huya_avatar, u.bound_at,
+              u.leaderboard_visibility, u.profile_public, u.disabled,
+              u.created_at, u.last_login_at, u.updated_at
+       FROM member_sessions s
+       JOIN member_users u ON u.id = s.member_id
+       WHERE s.token = ?`,
+      token
+    );
+    if (!row) return null;
+    if (Number(row.disabled) || Number(row.expires_at) < Date.now()) {
+      return null;
+    }
+    return {
+      id: Number(row.id),
+      username: String(row.username),
+      username_lower: String(row.username_lower || row.username.toLowerCase()),
+      display_name: String(row.display_name || row.username),
+      huya_uid: row.huya_uid ? String(row.huya_uid) : null,
+      huya_nick: String(row.huya_nick || ''),
+      huya_avatar: String(row.huya_avatar || ''),
+      bound_at: Number(row.bound_at) || 0,
+      leaderboard_visibility: ['anonymous', 'masked', 'public'].includes(String(row.leaderboard_visibility))
+        ? String(row.leaderboard_visibility)
+        : 'anonymous',
+      profile_public: Number(row.profile_public) === 1 ? 1 : 0,
+      created_at: Number(row.created_at) || 0,
+      last_login_at: Number(row.last_login_at) || 0,
+      updated_at: Number(row.updated_at) || 0,
+      token: String(row.token),
+    };
+  }
+
+  let policyCache = { val: null, at: 0 };
+  let policyInFlight = null;
+  async function getRevenuePolicy() {
+    const nowMs = Date.now();
+    if (policyCache.val && (nowMs - policyCache.at) < PRIVACY_CACHE_TTL_MS) {
+      return policyCache.val;
+    }
+    if (!policyInFlight) {
+      policyInFlight = db.qGet("SELECT value FROM meta WHERE key = 'privacy_revenue_policy'")
+        .then((row) => {
+          const val = (row && row.value === 'bound_members') ? 'bound_members' : 'admin_only';
+          policyCache = { val, at: Date.now() };
+          return val;
+        })
+        .catch(() => policyCache.val || 'admin_only')
+        .finally(() => { policyInFlight = null; });
+    }
+    return policyInFlight;
+  }
+
+  let privacyMapCache = { map: null, at: 0 };
+  let privacyMapInFlight = null;
+  async function getMemberPrivacyMap() {
+    const nowMs = Date.now();
+    if (privacyMapCache.map && (nowMs - privacyMapCache.at) < PRIVACY_CACHE_TTL_MS) {
+      return privacyMapCache.map;
+    }
+    if (!privacyMapInFlight) {
+      privacyMapInFlight = db.qAll(
+        `SELECT id, username, display_name, huya_uid, huya_nick, huya_avatar, leaderboard_visibility, profile_public
+         FROM member_users
+         WHERE huya_uid IS NOT NULL AND disabled = 0`
+      )
+        .then((rows) => {
+          const map = new Map();
+          for (const r of rows) {
+            if (!r.huya_uid) continue;
+            const uid = String(r.huya_uid);
+            map.set(uid, {
+              id: Number(r.id),
+              username: String(r.username),
+              display_name: String(r.display_name || r.username),
+              huya_uid: uid,
+              huya_nick: String(r.huya_nick || ''),
+              huya_avatar: String(r.huya_avatar || ''),
+              leaderboard_visibility: ['anonymous', 'masked', 'public'].includes(String(r.leaderboard_visibility))
+                ? String(r.leaderboard_visibility)
+                : 'anonymous',
+              profile_public: Number(r.profile_public) === 1,
+            });
+          }
+          privacyMapCache = { map, at: Date.now() };
+          return map;
+        })
+        .catch(() => privacyMapCache.map || new Map())
+        .finally(() => { privacyMapInFlight = null; });
+    }
+    return privacyMapInFlight;
+  }
+
+  let replayHmacSecretCache = '';
+  async function getReplayHmacSecret() {
+    if (replayHmacSecretCache) return replayHmacSecretCache;
+    try {
+      const row = await db.qGet("SELECT value FROM meta WHERE key = 'replay_hmac_secret'");
+      if (row && row.value) {
+        replayHmacSecretCache = String(row.value);
+        return replayHmacSecretCache;
+      }
+      const created = crypto.randomBytes(32).toString('hex');
+      await db.qRun(
+        "INSERT INTO meta (key, value) VALUES ('replay_hmac_secret', ?) ON CONFLICT(key) DO NOTHING",
+        created
+      );
+      const reread = await db.qGet("SELECT value FROM meta WHERE key = 'replay_hmac_secret'");
+      replayHmacSecretCache = String((reread && reread.value) || created);
+      return replayHmacSecretCache;
+    } catch {
+      if (!replayHmacSecretCache) replayHmacSecretCache = crypto.randomBytes(32).toString('hex');
+      return replayHmacSecretCache;
+    }
+  }
+
+  function invalidatePrivacyState(opts = {}) {
+    policyCache = { val: null, at: 0 };
+    privacyMapCache = { map: null, at: 0 };
+    if (opts.clearHome) invalidateHomeCache();
+    notifyPrivacyChange(opts);
+  }
+
+  // ---------- 内存算术验证码（上限 5000，5 分钟 TTL） ----------
+  const captchaStore = new Map();
+  function cleanupExpiredCaptchas(nowMs = Date.now()) {
+    for (const [k, v] of captchaStore.entries()) {
+      if (!v || v.expires_at < nowMs) captchaStore.delete(k);
+    }
+  }
+  function createCaptcha() {
+    const nowMs = Date.now();
+    if (captchaStore.size >= CAPTCHA_MAX) {
+      cleanupExpiredCaptchas(nowMs);
+      if (captchaStore.size >= CAPTCHA_MAX) {
+        const dropCount = Math.max(1, captchaStore.size - CAPTCHA_MAX + 1);
+        let dropped = 0;
+        for (const k of captchaStore.keys()) {
+          captchaStore.delete(k);
+          if (++dropped >= dropCount) break;
+        }
+      }
+    }
+    const isAdd = crypto.randomInt(0, 2) === 0;
+    let a = crypto.randomInt(2, 20);
+    let b = crypto.randomInt(1, 15);
+    if (!isAdd && b >= a) {
+      const tmp = a;
+      a = b + crypto.randomInt(1, 8);
+      b = tmp;
+    }
+    const answer = isAdd ? a + b : a - b;
+    const question = isAdd ? `${a} + ${b} = ?` : `${a} - ${b} = ?`;
+    const captchaId = crypto.randomBytes(16).toString('hex');
+    captchaStore.set(captchaId, { answer, expires_at: nowMs + CAPTCHA_TTL_MS });
+    return { captcha_id: captchaId, question };
+  }
+  function consumeCaptcha(captchaId, userAnswer) {
+    const id = String(captchaId || '').trim();
+    if (!id) return false;
+    const entry = captchaStore.get(id);
+    if (!entry) return false;
+    captchaStore.delete(id);
+    if (entry.expires_at < Date.now()) return false;
+    const parsed = Number.parseInt(String(userAnswer == null ? '' : userAnswer).trim(), 10);
+    return Number.isFinite(parsed) && parsed === entry.answer;
+  }
+
+  // 64 个日常无敏感词汉字词库，3 词组合约 25 万种，规避虎牙反广告系统静默吞 6 位随机数字弹幕
+  const HUYA_CODE_WORDS = [
+    '小熊', '奶茶', '晴空', '橘子', '星河', '草莓', '晚风', '云朵',
+    '布丁', '可乐', '薄荷', '松果', '海浪', '月光', '樱桃', '暖阳',
+    '棉花', '冰块', '芝士', '抹茶', '柠檬', '桃子', '汽水', '糖果',
+    '烟花', '彩虹', '风铃', '纸鹤', '灯塔', '贝壳', '琥珀', '琉璃',
+    '山茶', '茉莉', '青提', '芒果', '椰奶', '蛋挞', '曲奇', '泡芙',
+    '拿铁', '摩卡', '苏打', '沙冰', '雪糕', '松饼', '团子', '麻薯',
+    '年糕', '汤圆', '饺子', '火锅', '烤肉', '串串', '炸鸡', '薯条',
+    '汉堡', '披萨', '拉面', '寿司', '微风', '晨露', '晚霞', '极光',
+  ];
+  function generateHuyaPhraseCode() {
+    const picked = [];
+    const usedIdx = new Set();
+    while (picked.length < 3) {
+      const idx = crypto.randomInt(0, HUYA_CODE_WORDS.length);
+      if (usedIdx.has(idx)) continue;
+      usedIdx.add(idx);
+      picked.push(HUYA_CODE_WORDS[idx]);
+    }
+    return picked.join('');
+  }
+  function buildHuyaCodeRegex(purpose, code) {
+    const c = String(code || '').trim();
+    if (/^\d{4,6}$/.test(c)) {
+      const prefix = purpose === 'reset_pw' ? '牛牛改密' : '牛牛认证';
+      return `^\\s*${prefix}\\s*${c}[\\s[:punct:]！。？，、~～!?.]*$`;
+    }
+    const prefix = purpose === 'reset_pw' ? '牛牛回家' : '牛牛暗号';
+    const chars = Array.from(c);
+    if (chars.length === 6) {
+      const w1 = chars.slice(0, 2).join('');
+      const w2 = chars.slice(2, 4).join('');
+      const w3 = chars.slice(4, 6).join('');
+      return `^\\s*(?:${prefix}[\\s：:，,、\\-—]*)?${w1}\\s*${w2}\\s*${w3}[\\s[:punct:]！。？，、~～!?.]*$`;
+    }
+    const escRe = c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return `^\\s*(?:${prefix}[\\s：:，,、\\-—]*)?${escRe}[\\s[:punct:]！。？，、~～!?.]*$`;
+  }
+
+  async function getBindRoomsAndHealth() {
+    const [roomRows, hbRow] = await Promise.all([
+      db.qAll('SELECT room_id, nick, live_status, category FROM rooms'),
+      db.qGet("SELECT value FROM meta WHERE key = 'collector_heartbeat'").catch(() => null),
+    ]);
+    const rooms = roomRows
+      .map((r) => {
+        const rid = String(r.room_id);
+        const st = STAR_BY_ROOM.get(rid);
+        return {
+          room_id: rid,
+          slug: st ? st.slug : '',
+          nick: String(r.nick || (st && st.name) || rid),
+          live_status: String(r.live_status || 'OFF'),
+          category: String(r.category || (st && st.category) || ''),
+          huya_url: `https://www.huya.com/${encodeURIComponent(rid)}`,
+        };
+      })
+      .sort((a, b) => {
+        const la = a.live_status === 'ON' ? 1 : 0;
+        const lb = b.live_status === 'ON' ? 1 : 0;
+        if (lb !== la) return lb - la;
+        return a.room_id.localeCompare(b.room_id);
+      });
+    const hbRaw = hbRow && hbRow.value ? Number(hbRow.value) : 0;
+    const hbMs = hbRaw > 0 ? (hbRaw < 1e12 ? hbRaw * 1000 : hbRaw) : 0;
+    const collectorDegraded = hbMs > 0 ? (Date.now() - hbMs) > 120 * 1000 : false;
+    return { rooms, collector_degraded: collectorDegraded };
+  }
+
+  const memberCleanTimer = setInterval(async () => {
+    const nowMs = Date.now();
+    try {
+      await db.qRun('DELETE FROM member_sessions WHERE expires_at < ?', nowMs);
+      await db.qRun(
+        'DELETE FROM member_huya_codes WHERE (expires_at < ? OR used_at > 0) AND created_at < ?',
+        nowMs,
+        nowMs - 24 * 3600 * 1000
+      );
+      cleanupExpiredCaptchas(nowMs);
+    } catch {}
+  }, 15 * 60 * 1000);
+  memberCleanTimer.unref();
+
+  function canManageStar(admin, slug) {
+    if (!admin) return false;
+    if (admin.role === 'super_admin') return true;
+    if (admin.allowed_stars.includes('*')) return true;
+    return admin.allowed_stars.includes(String(slug));
+  }
+
+  function saveUploadedImage(dataUrl) {
+    const raw = String(dataUrl || '').trim();
+    const m = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw);
+    if (!m) return { error: '仅支持 PNG / JPG / WebP / GIF 格式图片' };
+    const buf = Buffer.from(m[1].replace(/\s+/g, ''), 'base64');
+    if (!buf.length || buf.length > MAX_UPLOAD_BYTES) {
+      return { error: '图片大小不能超过 8MB' };
+    }
+    const info = detectImageType(buf);
+    if (!info) return { error: '无效的图片文件内容' };
+    const fname = `${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}${info.ext}`;
+    fs.writeFileSync(path.join(uploadsDir, fname), buf);
+    return { url: `/uploads/${fname}`, bytes: buf.length, ct: info.ct };
+  }
+
+  function serializeStarProfile(row, liveRoom, totalWeightForShare = 0, shareMetric = 'chats') {
+    const roster = STAR_BY_SLUG.get(row.slug) || {};
+    const lr = liveRoom || null;
+    const isCore = Number(row.is_core) === 1;
+    const cardCfg = isCore ? null : loadStarCardConfig(row.slug);
+    const defaultCover = isCore ? '' : ((cardCfg && cardCfg.cover_url) || `/stars/${encodeURIComponent(row.slug)}/cover.jpg`);
+    const customCover = row.cover_url || '';
+    const defs = defaultModulesFor(row);
+    const parsedSchedule = safeJsonParse(row.schedule_json, null);
+    const parsedNotices = safeJsonParse(row.notices_json, null);
+    const parsedPersona = safeJsonParse(row.persona_json, null);
+    const parsedMilestones = safeJsonParse(row.milestones_json, null);
+    const weight = lr
+      ? (shareMetric === 'active_users' ? (Number(lr.active_users) || 0) : (Number(lr.chats) || 0))
+      : 0;
+    const sharePct = totalWeightForShare > 0 ? Math.round((weight / totalWeightForShare) * 1000) / 10 : 0;
+    return {
+      slug: row.slug,
+      room_id: row.room_id,
+      name: row.name,
+      badge_name: row.badge_name || (lr && lr.badge_name) || '',
+      role: row.role,
+      category: row.category || (lr && lr.category) || '',
+      is_core: isCore,
+      orbit_tier: Number(row.orbit_tier) || 0,
+      orbit_angle: Number(row.orbit_angle) || 0,
+      theme_key: row.theme_key,
+      accent_color: (cardCfg && cardCfg.accent_color) || row.accent_color,
+      card_accent_color: (cardCfg && cardCfg.accent_color) || '',
+      cover_position: (cardCfg && cardCfg.cover_position) || '',
+      builder: (cardCfg && cardCfg.builder) || null,
+      builders: (cardCfg && cardCfg.builders) || [],
+      tagline: row.tagline,
+      bio: row.bio,
+      schedule_text: row.schedule_text,
+      announcement: row.announcement,
+      tags: safeJsonParse(row.tags_json, roster.tags || []),
+      schedule: Array.isArray(parsedSchedule) && parsedSchedule.length ? parsedSchedule : defs.schedule,
+      notices: Array.isArray(parsedNotices) && parsedNotices.length ? parsedNotices : defs.notices,
+      persona: Array.isArray(parsedPersona) && parsedPersona.length ? parsedPersona : defs.persona,
+      milestones: Array.isArray(parsedMilestones) && parsedMilestones.length ? parsedMilestones : defs.milestones,
+      cover_url: customCover || defaultCover,
+      default_cover_url: defaultCover,
+      has_custom_cover: !!customCover,
+      avatar_proxy: `/api/room-avatar/${encodeURIComponent(row.room_id)}`,
+      huya_url: `https://www.huya.com/${encodeURIComponent(row.room_id)}`,
+      live: lr ? {
+        live_status: lr.live_status || 'OFF',
+        online_now: Number(lr.online_now) || 0,
+        fans: Number(lr.fans) || 0,
+        live_seconds: Number(lr.live_seconds) || 0,
+        share_pct: sharePct,
+        chats: Number(lr.chats) || 0,
+        title: lr.title || '',
+      } : {
+        live_status: 'OFF',
+        online_now: 0,
+        fans: 0,
+        live_seconds: 0,
+        share_pct: 0,
+        chats: 0,
+        title: '',
+      },
+    };
+  }
+
+  async function getLiveMap() {
+    try {
+      const ov = await getLiveOverviewToday();
+      const map = new Map();
+      if (ov && Array.isArray(ov.rooms)) {
+        for (const r of ov.rooms) map.set(String(r.room_id), r);
+      }
+      return { overview: ov, byRoom: map };
+    } catch {
+      return { overview: null, byRoom: new Map() };
+    }
+  }
+
+  async function buildCosmosHome() {
+    const [
+      { overview, byRoom },
+      rows,
+      memeCnts,
+      clipCnts,
+      galCnts,
+      noteCnts,
+      allApprovedClips,
+      totalClipsRow,
+      latestGalleryRaw,
+      latestNotesRaw,
+      rawPulse,
+    ] = await Promise.all([
+      getLiveMap(),
+      db.qAll('SELECT * FROM star_profiles ORDER BY is_core DESC, orbit_tier ASC, orbit_angle ASC'),
+      db.qAll("SELECT star_slug, COUNT(*) AS c FROM memes WHERE status='approved' GROUP BY star_slug"),
+      db.qAll("SELECT star_slug, COUNT(*) AS c FROM clips WHERE status='approved' GROUP BY star_slug"),
+      db.qAll("SELECT star_slug, COUNT(*) AS c FROM gallery_items WHERE status='approved' GROUP BY star_slug"),
+      db.qAll("SELECT star_slug, COUNT(*) AS c FROM wall_notes WHERE status='approved' GROUP BY star_slug"),
+      db.qAll(`
+        SELECT id, star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick,
+               bvid, description, play_count, pub_ts, source, member_verified, created_at
+        FROM clips WHERE status = 'approved'
+        ORDER BY featured DESC, COALESCE(NULLIF(pub_ts, 0), created_at) DESC, play_count DESC LIMIT 360
+      `),
+      db.qGet("SELECT COUNT(*) AS c FROM clips WHERE status = 'approved'"),
+      db.qAll(`
+        SELECT id, star_slug, kind, title, image_url, aspect, tags, author_nick, downloads, likes, member_verified, created_at
+        FROM gallery_items WHERE status = 'approved'
+        ORDER BY created_at DESC LIMIT 9
+      `),
+      db.qAll(`
+        SELECT id, star_slug, nick, content, pinned, likes, member_verified, created_at
+        FROM wall_notes WHERE status = 'approved'
+        ORDER BY pinned DESC, created_at DESC LIMIT 12
+      `),
+      typeof getLivePulse === 'function' ? Promise.resolve(getLivePulse()).catch(() => ({ chats: [], gifts: [] })) : Promise.resolve({ chats: [], gifts: [] }),
+    ]);
+
+    const countMap = new Map();
+    for (const [k, list] of [['memes', memeCnts], ['clips', clipCnts], ['gallery', galCnts], ['notes', noteCnts]]) {
+      for (const r of list) {
+        const cur = countMap.get(r.star_slug) || { memes: 0, clips: 0, gallery: 0, notes: 0 };
+        cur[k] = Number(r.c) || 0;
+        countMap.set(r.star_slug, cur);
+      }
+    }
+
+    let sumChatsAll = 0;
+    let sumActiveAll = 0;
+    for (const row of rows) {
+      const lr = byRoom.get(String(row.room_id));
+      sumChatsAll += lr ? (Number(lr.chats) || 0) : 0;
+      sumActiveAll += lr ? (Number(lr.active_users) || 0) : 0;
+    }
+    const shareMetric = sumChatsAll > 0 ? 'chats' : 'active_users';
+    const sumShareAll = sumChatsAll > 0 ? sumChatsAll : sumActiveAll;
+
+    const stars = rows.map((row) => ({
+      ...serializeStarProfile(row, byRoom.get(String(row.room_id)), sumShareAll, shareMetric),
+      counts: countMap.get(row.slug) || { memes: 0, clips: 0, gallery: 0, notes: 0 },
+    }));
+
+    const starNameMap = new Map(stars.map((s) => [s.slug, { name: s.name, accent_color: s.accent_color, avatar_proxy: s.avatar_proxy }]));
+    const totalClipsCount = Number(totalClipsRow && totalClipsRow.c) || allApprovedClips.length;
+    const perStarCount = new Map();
+    const latestClips = [];
+    for (const r of allApprovedClips) {
+      const c = perStarCount.get(r.star_slug) || 0;
+      if (c >= 6) continue;
+      perStarCount.set(r.star_slug, c + 1);
+      latestClips.push({ ...r, star: starNameMap.get(r.star_slug) || null });
+    }
+
+    const latestGallery = latestGalleryRaw.map((r) => ({ ...r, star: starNameMap.get(r.star_slug) || null }));
+    const latestNotes = latestNotesRaw.map((r) => ({ ...r, star: starNameMap.get(r.star_slug) || null }));
+
+    const T = (overview && overview.totals) || {};
+    let topRoomRaw = null;
+    let topRoomWeight = 0;
+    if (overview && Array.isArray(overview.rooms)) {
+      for (const r of overview.rooms) {
+        const w = shareMetric === 'active_users' ? (Number(r.active_users) || 0) : (Number(r.chats) || 0);
+        if (w > topRoomWeight) {
+          topRoomWeight = w;
+          topRoomRaw = r;
+        }
+      }
+    }
+    const topRoom = topRoomRaw
+      ? {
+          nick: topRoomRaw.nick,
+          share_pct: sumShareAll > 0 ? Math.round((topRoomWeight / sumShareAll) * 1000) / 10 : 0,
+          slug: (STAR_BY_ROOM.get(String(topRoomRaw.room_id)) || {}).slug || '',
+        }
+      : null;
+
+    // 老板 vs 牛牛全员实时弹幕热度占比战报（按今日弹幕量，0 弹幕时回退活跃人数，彻底不暴露流水比例）
+    let weightBehind = 0;
+    let weightBoss = 0;
+    let weightStaff = 0;
+    let topStaffWeight = 0;
+    const duelBehind = { slug: 'dank1ng', name: 'DANK1NG', role: '黑心大老板', pct: 0, chats: 0, live: 0, live_seconds: 0 };
+    const duelBoss = { slug: 'sudi', name: 'Karsamzing苏弟', role: '牛牛老板', pct: 0, chats: 0, live: 0, live_seconds: 0 };
+    const duelStaff = { pct: 0, chats: 0, live: 0, live_seconds: 0, count: 0, top: null };
+    for (const row of rows) {
+      const lr = byRoom.get(String(row.room_id));
+      const chats = lr ? (Number(lr.chats) || 0) : 0;
+      const weight = lr ? (shareMetric === 'active_users' ? (Number(lr.active_users) || 0) : chats) : 0;
+      const liveSec = lr ? (Number(lr.live_seconds) || 0) : 0;
+      const isLive = lr && lr.live_status === 'ON' ? 1 : 0;
+      if (row.slug === 'dank1ng') {
+        weightBehind = weight; duelBehind.chats = chats; duelBehind.live = isLive; duelBehind.live_seconds = liveSec;
+      } else if (row.slug === 'sudi') {
+        weightBoss = weight; duelBoss.chats = chats; duelBoss.live = isLive; duelBoss.live_seconds = liveSec;
+      } else {
+        weightStaff += weight; duelStaff.chats += chats; duelStaff.live += isLive; duelStaff.live_seconds += liveSec; duelStaff.count++;
+        if (weight > topStaffWeight) {
+          topStaffWeight = weight;
+          duelStaff.top = {
+            slug: row.slug,
+            name: row.name.replace(/【牛牛】/g, ''),
+            pct: sumShareAll > 0 ? Math.round((weight / sumShareAll) * 1000) / 10 : 0,
+          };
+        }
+      }
+    }
+    const duelTotal = weightBehind + weightBoss + weightStaff;
+    if (duelTotal > 0) {
+      duelBehind.pct = Math.round((weightBehind / duelTotal) * 1000) / 10;
+      duelBoss.pct = Math.round((weightBoss / duelTotal) * 1000) / 10;
+      duelStaff.pct = Math.max(0, Math.round((100 - duelBehind.pct - duelBoss.pct) * 10) / 10);
+    }
+
+    let duelHeadline = '牛牛全员齐心营业中，今天谁能拿下热度榜一？';
+    if (weightBehind > weightBoss + weightStaff && weightBehind > 0) {
+      duelHeadline = '黑心大老板热度降维打击，全员瑟瑟发抖';
+    } else if (weightStaff > weightBoss && weightStaff >= weightBehind && weightStaff > 0) {
+      duelHeadline = duelStaff.top && topStaffWeight > 0
+        ? `牛牛员工热度领跑，${duelStaff.top.name} 带头扛大旗！`
+        : '牛牛员工热度领跑，弹幕火力全开！';
+    } else if (duelBoss.live === 0 && duelBehind.live === 0 && duelStaff.live > 0) {
+      duelHeadline = '两位老板暂未开播，全靠员工苦苦支撑';
+    } else if (weightBoss >= weightStaff && weightBoss > 0) {
+      duelHeadline = '苏老板亲自下场扛热度，带头冲锋中';
+    } else if (duelBoss.live === 0 && duelBehind.live === 0 && duelStaff.live === 0) {
+      duelHeadline = '全员休整蓄力中，晚间黄金档见分晓';
+    }
+
+    const pulseSafe = rawPulse || { chats: [], gifts: [] };
+    const enrichPulse = (item) => {
+      const meta = STAR_BY_ROOM.get(String(item.room_id));
+      const { amount, ...rest } = item;
+      return {
+        ...rest,
+        star_slug: meta ? meta.slug : '',
+        star_name: meta ? meta.name.replace(/【牛牛】/g, '') : '',
+        accent_color: meta ? meta.accent_color : '#FF6A1A',
+      };
+    };
+
+    const [contributors, siteStats] = await Promise.all([
+      buildContributorsList(stars),
+      getSiteVisitStats(),
+    ]);
+
+    return {
+      generated_at: Date.now(),
+      site_stats: siteStats,
+      telemetry: {
+        live_seconds: Number(T.live_seconds) || 0,
+        chats: Number(T.chats) || 0,
+        live_rooms: Number(T.live_rooms) || 0,
+        total_rooms: stars.length,
+        active_users: Number(T.active_users) || 0,
+        top_room: topRoom,
+      },
+      boss_duel: {
+        has_data: duelTotal > 0,
+        behind: duelBehind,
+        boss: duelBoss,
+        staff: duelStaff,
+        headline: duelHeadline,
+      },
+      pulse: {
+        chats: (pulseSafe.chats || []).map(enrichPulse),
+        gifts: (pulseSafe.gifts || []).map(enrichPulse),
+      },
+      stars,
+      contributors,
+      highlights: {
+        clips: latestClips,
+        clips_total: totalClipsCount,
+        gallery: latestGallery,
+        notes: latestNotes,
+      },
+    };
+  }
+
+  async function buildStarDetail(slug) {
+    const cleanSlug = String(slug || '').trim().toLowerCase();
+    const row = await db.qGet('SELECT * FROM star_profiles WHERE slug = ?', cleanSlug);
+    if (!row) return null;
+
+    const [{ byRoom }, memes, clips, gallery, rawNotes, allStarsRaw] = await Promise.all([
+      getLiveMap(),
+      db.qAll(`
+        SELECT id, term, meaning, category, example, author_nick, member_verified, created_at
+        FROM memes WHERE star_slug = ? AND status = 'approved'
+        ORDER BY id DESC LIMIT 100
+      `, cleanSlug),
+      db.qAll(`
+        SELECT id, title, platform, url, cover_url, duration, tags, featured, author_nick,
+               bvid, description, play_count, pub_ts, source, member_verified, created_at
+        FROM clips WHERE star_slug = ? AND status = 'approved'
+        ORDER BY featured DESC, COALESCE(NULLIF(pub_ts, 0), created_at) DESC, play_count DESC LIMIT 200
+      `, cleanSlug),
+      db.qAll(`
+        SELECT id, kind, title, image_url, aspect, tags, author_nick, source_url, downloads, likes, member_verified, created_at
+        FROM gallery_items WHERE star_slug = ? AND status = 'approved'
+        ORDER BY created_at DESC LIMIT 120
+      `, cleanSlug),
+      db.qAll(`
+        SELECT id, nick, content, pinned, likes, member_verified, created_at
+        FROM wall_notes WHERE star_slug = ? AND status = 'approved'
+        ORDER BY pinned DESC, created_at DESC LIMIT 100
+      `, cleanSlug),
+      db.qAll('SELECT slug, room_id, name, badge_name, is_core, theme_key, accent_color FROM star_profiles ORDER BY is_core DESC, orbit_tier ASC, orbit_angle ASC'),
+    ]);
+
+    const star = serializeStarProfile(row, byRoom.get(String(row.room_id)));
+    const notes = rawNotes.map((n) => ({
+      ...n,
+      member_verified: Number(n.member_verified) === 1 ? 1 : 0,
+    }));
+
+    const allStars = allStarsRaw.map((s) => ({
+      ...s,
+      is_core: Number(s.is_core) === 1,
+      avatar_proxy: `/api/room-avatar/${encodeURIComponent(s.room_id)}`,
+      live_status: (byRoom.get(String(s.room_id)) || {}).live_status || 'OFF',
+    }));
+
+    return {
+      star,
+      memes,
+      clips,
+      wallpapers: gallery.filter((g) => g.kind === 'wallpaper'),
+      stickers: gallery.filter((g) => g.kind === 'sticker'),
+      fanart: gallery.filter((g) => g.kind === 'fanart'),
+      notes,
+      siblings: allStars,
+    };
+  }
+
+  // ---------- 静态上传文件出流（支持图片与 MP4/WebM HTTP Range 流式播放） ----------
+  function serveUpload(req, res, filename) {
+    const clean = String(filename || '').trim();
+    if (!/^[a-z0-9_-]+\.(?:png|jpg|gif|webp|mp4|webm)$/i.test(clean)) {
+      res.writeHead(404, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    const full = path.join(uploadsDir, clean);
+    let st;
+    try { st = fs.statSync(full); } catch {
+      res.writeHead(404, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    if (!st.isFile()) {
+      res.writeHead(404, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    const ext = path.extname(clean).toLowerCase();
+    const ctMap = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.gif': 'image/gif',
+      '.webp': 'image/webp',
+      '.mp4': 'video/mp4',
+      '.webm': 'video/webm',
+    };
+    const ct = ctMap[ext] || 'application/octet-stream';
+    const total = st.size;
+    const rangeHdr = req.headers.range;
+    if (rangeHdr && (ext === '.mp4' || ext === '.webm')) {
+      const m = String(rangeHdr).match(/^bytes=(\d*)-(\d*)$/);
+      if (m) {
+        const start = m[1] ? parseInt(m[1], 10) : 0;
+        const end = m[2] ? Math.min(parseInt(m[2], 10), total - 1) : total - 1;
+        if (start >= 0 && start <= end && end < total) {
+          res.writeHead(206, {
+            'Content-Type': ct,
+            'Content-Range': `bytes ${start}-${end}/${total}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': end - start + 1,
+            'Cache-Control': 'public, max-age=31536000, immutable',
+          });
+          if (req.method === 'HEAD') { res.end(); return; }
+          fs.createReadStream(full, { start, end }).pipe(res);
+          return;
+        }
+      }
+    }
+    res.writeHead(200, {
+      'Content-Type': ct,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Content-Length': total,
+    });
+    if (req.method === 'HEAD') { res.end(); return; }
+    fs.createReadStream(full).pipe(res);
+  }
+
+  // ---------- B站切片全自动同步引擎 + SSRF 安全封面代理 ----------
+  const BILI_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const BILI_ALLOWED_HOSTS = new Set(['i0.hdslb.com', 'i1.hdslb.com', 'i2.hdslb.com', 'archive.biliimg.com', 's1.hdslb.com', 's2.hdslb.com']);
+  const BILI_CONTEXT_RE = /牛牛|苏弟|苏哥|苏神|danking|蛋神|蛋总|蛋肯|蛋君王|蛋舰长|团播|解说杯|鲤鱼炫|乔乔乔大王|扎啤|电饭煲|豆奶|米崽|护苏宝|冷库冻蛋|自游切片|瓦片君|橙留香|璀璨星光|鸭鸭蛋|库巴亚西|城南一|怪人协会|瓦解说/i;
+  const BILI_BAD_TITLE_RE = /第五人格|金铲铲|云顶之弈|画皮|海克斯|永眠镇|破轮|爱哭鬼|伯千|四抓|三跑|年锦|ivl|ijl|mrc|axiz|狗头|虎牙明凯|集梦1995|下厨记|山歌集|伏特加|花生米别炸|领花生米|超自然|包桑|正恒|嘉映/i;
+  const BILI_VOD_RE = /直播回放|全程录播|弹幕版\]|\[202\d-\d{2}-\d{2}/i;
+
+  const BILI_STAR_RULES = {
+    liaoliao:   { queries: ['牛牛传媒', '无畏契约护苏宝', '自游切片', '冷库冻蛋', '你似那璀璨星光', 'FPS蛋舰长', '了了牛牛', '怪人协会 面试'], match: /(?<![不完死得算疯哭笑跑走])了了/ },
+    liyuxuan:   { queries: ['鲤鱼炫', '牛牛 鲤鱼炫'], match: /鲤鱼炫|炫姐/ },
+    qiaoqiao:   { queries: ['乔乔乔大王', '乔乔 牛牛', '乔乔 虎牙'], match: /乔乔/ },
+    huashengmi: { queries: ['牛牛 花生米', '花生米 虎牙'], match: /花生米/ },
+    xiaowei:    { queries: ['牛牛 小唯', '小唯 虎牙'], match: /小唯/ },
+    bangbang:   { queries: ['牛牛 邦邦', '邦邦 虎牙'], match: /邦邦/ },
+    kevin:      { queries: ['扎啤哥 凯文', '牛牛 凯文'], match: /凯文|扎啤/ },
+    xiaoshuang: { queries: ['牛牛 小爽', '小爽 虎牙', '小爽 跑路'], match: /小爽/ },
+  };
+
+  function stripBiliHtml(str) {
+    return String(str || '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function parseBiliDurSec(durStr) {
+    const parts = String(durStr || '').split(':').map((x) => parseInt(x, 10) || 0);
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return 0;
+  }
+
+  function fmtBiliDur(durStr) {
+    const sec = parseBiliDurSec(durStr);
+    if (!sec) return String(durStr || '');
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function normalizeBiliCover(rawPic) {
+    let u = String(rawPic || '').trim();
+    if (!u) return '';
+    if (u.startsWith('//')) u = 'https:' + u;
+    if (u.startsWith('http://')) u = 'https://' + u.slice(7);
+    try {
+      const parsed = new URL(u);
+      if (!BILI_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) return '';
+      return '/api/bili-cover?url=' + encodeURIComponent(u);
+    } catch {
+      return '';
+    }
+  }
+
+  async function serveBiliCover(req, res, rawUrl) {
+    let target;
+    try {
+      target = new URL(String(rawUrl || '').trim());
+    } catch {
+      res.writeHead(400, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    if ((target.protocol !== 'https:' && target.protocol !== 'http:') || !BILI_ALLOWED_HOSTS.has(target.hostname.toLowerCase())) {
+      res.writeHead(403, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    const fetchUrl = target.toString().includes('@') ? target.toString() : `${target.toString()}@640w_400h_1c.webp`;
+    const key = crypto.createHash('sha1').update(fetchUrl).digest('hex');
+    const cachedPath = path.join(biliCacheDir, `${key}.img`);
+    try {
+      const st = fs.statSync(cachedPath);
+      if (st.isFile() && st.size > 100) {
+        res.writeHead(200, {
+          'Content-Type': 'image/webp',
+          'Content-Length': st.size,
+          'Cache-Control': 'public, max-age=604800, immutable',
+        });
+        if (req.method === 'HEAD') { res.end(); return; }
+        fs.createReadStream(cachedPath).pipe(res);
+        return;
+      }
+    } catch {}
+
+    async function fetchUpstreamCover(u) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 10000);
+      try {
+        return await fetch(u, {
+          signal: ctrl.signal,
+          headers: { 'User-Agent': BILI_UA, 'Referer': 'https://www.bilibili.com/' },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    try {
+      let upstream = await fetchUpstreamCover(fetchUrl);
+      if (!upstream.ok && fetchUrl !== target.toString()) {
+        upstream = await fetchUpstreamCover(target.toString());
+      }
+      if (!upstream.ok) {
+        res.writeHead(502, { 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      const ct = upstream.headers.get('content-type') || 'image/webp';
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (buf.length > 100 && buf.length < 3 * 1024 * 1024) {
+        try { fs.writeFileSync(cachedPath, buf); } catch {}
+      }
+      res.writeHead(200, {
+        'Content-Type': ct,
+        'Content-Length': buf.length,
+        'Cache-Control': 'public, max-age=604800, immutable',
+      });
+      if (req.method === 'HEAD') { res.end(); return; }
+      res.end(buf);
+    } catch {
+      res.writeHead(504, { 'Cache-Control': 'no-store' });
+      res.end();
+    }
+  }
+
+  const BILI_SYNC_INTERVAL_MS = 2 * 3600 * 1000;
+  let biliSyncRunning = false;
+  let lastBiliSyncAt = 0;
+
+  async function getBiliSyncMeta() {
+    try {
+      const [rAt, rHist] = await Promise.all([
+        db.qGet("SELECT value FROM meta WHERE key = 'bili_last_sync_at'"),
+        db.qGet("SELECT value FROM meta WHERE key = 'bili_sync_history'"),
+      ]);
+      const at = Number(rAt && rAt.value) || lastBiliSyncAt || 0;
+      const history = safeJsonParse(rHist && rHist.value, []);
+      return {
+        last_sync_at: at,
+        interval_ms: BILI_SYNC_INTERVAL_MS,
+        history: Array.isArray(history) ? history.slice(0, 20) : [],
+      };
+    } catch {
+      return { last_sync_at: lastBiliSyncAt || 0, interval_ms: BILI_SYNC_INTERVAL_MS, history: [] };
+    }
+  }
+
+  async function recordBiliSyncRun(entry) {
+    try {
+      const cur = await getBiliSyncMeta();
+      const nextHist = [entry, ...cur.history].slice(0, 20);
+      await db.qRun(
+        "INSERT INTO meta(key, value) VALUES ('bili_sync_history', ?) ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value",
+        JSON.stringify(nextHist)
+      );
+      if (entry.ok) {
+        await db.qRun(
+          "INSERT INTO meta(key, value) VALUES ('bili_last_sync_at', ?) ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value",
+          String(entry.at)
+        );
+      }
+    } catch {}
+  }
+
+  async function syncBiliClips(targetSlug = '', trigger = 'auto') {
+    if (biliSyncRunning) return { ok: false, error: '同步正在进行中，请稍候' };
+    biliSyncRunning = true;
+    try {
+      const spiRes = await fetch('https://api.bilibili.com/x/frontend/finger/spi', {
+        headers: { 'User-Agent': BILI_UA },
+      });
+      const spiJson = await spiRes.json().catch(() => null);
+      const b3 = spiJson && spiJson.data && spiJson.data.b_3;
+      const b4 = spiJson && spiJson.data && spiJson.data.b_4;
+      if (!b3) return { ok: false, error: '无法初始化 B站公开检索会话' };
+      const cookie = `buvid3=${b3}; buvid4=${b4 || ''}`;
+
+      const slugs = targetSlug && BILI_STAR_RULES[targetSlug] ? [targetSlug] : Object.keys(BILI_STAR_RULES);
+      const queryCache = new Map();
+
+      async function searchBili(kw, order = 'pubdate', page = 1) {
+        const ck = `${kw}|${order}|${page}`;
+        if (queryCache.has(ck)) return queryCache.get(ck);
+        const url = `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(kw)}&order=${order}&page=${page}&page_size=25`;
+        const r = await fetch(url, {
+          headers: { 'User-Agent': BILI_UA, 'Referer': 'https://search.bilibili.com/', 'Cookie': cookie },
+        });
+        const j = await r.json().catch(() => null);
+        const list = (j && j.code === 0 && j.data && Array.isArray(j.data.result)) ? j.data.result : [];
+        queryCache.set(ck, list);
+        await new Promise((res) => setTimeout(res, 220));
+        return list;
+      }
+
+      let added = 0;
+      let updated = 0;
+      const perStar = {};
+
+      // 兼顾「最新发布」与「高播放经典名场面」，并汇总为共享候选池（绕过 B站对“了”字的停用词忽略）
+      const allPool = new Map();
+      const deepKws = new Set(['牛牛传媒', '无畏契约护苏宝', '自游切片', '冷库冻蛋', '你似那璀璨星光', 'FPS蛋舰长']);
+      for (const slug of slugs) {
+        const qList = BILI_STAR_RULES[slug].queries;
+        for (let qi = 0; qi < qList.length; qi++) {
+          const kw = qList[qi];
+          const modes = deepKws.has(kw)
+            ? [['pubdate', 1], ['pubdate', 2], ['click', 1], ['click', 2]]
+            : (qi === 0 ? [['pubdate', 1], ['pubdate', 2], ['click', 1]] : [['pubdate', 1], ['click', 1]]);
+          for (const [ord, pg] of modes) {
+            const items = await searchBili(kw, ord, pg);
+            for (const x of items) {
+              const bvid = String(x.bvid || '').trim();
+              if (bvid && !allPool.has(bvid)) allPool.set(bvid, x);
+            }
+          }
+        }
+      }
+      const poolItems = Array.from(allPool.values());
+
+      for (const slug of slugs) {
+        const rule = BILI_STAR_RULES[slug];
+        const blocked = new Set((await db.qAll('SELECT bvid FROM bili_blocked WHERE star_slug = ?', slug)).map((x) => x.bvid));
+        const byBvid = new Map();
+
+        for (const x of poolItems) {
+          const bvid = String(x.bvid || '').trim();
+          if (!bvid || blocked.has(bvid) || byBvid.has(bvid)) continue;
+          const title = stripBiliHtml(x.title);
+          const rawDesc = stripBiliHtml(x.description);
+          const author = stripBiliHtml(x.author);
+          const tag = stripBiliHtml(x.tag);
+          const hay = `${title} ${rawDesc} ${author} ${tag}`;
+          if (!rule.match.test(`${title} ${rawDesc}`)) continue;
+          if (!BILI_CONTEXT_RE.test(hay) || BILI_BAD_TITLE_RE.test(`${title} ${author}`)) continue;
+          const durSec = parseBiliDurSec(x.duration);
+          if (durSec > 40 * 60 || BILI_VOD_RE.test(title)) continue;
+          const cover = normalizeBiliCover(x.pic);
+          if (!cover) continue;
+          const cleanDesc = (rawDesc && rawDesc !== '-' && rawDesc.toLowerCase() !== 'none')
+            ? rawDesc.slice(0, 140)
+            : `UP主 ${author} 分享的 B站精选切片${tag ? ' · ' + tag.split(',').slice(0, 3).join(' / ') : ''}`;
+          byBvid.set(bvid, {
+            bvid,
+            title: title.slice(0, 88),
+            description: cleanDesc,
+            url: `https://www.bilibili.com/video/${bvid}`,
+            cover_url: cover,
+            duration: fmtBiliDur(x.duration),
+            tags: tag.split(',').filter(Boolean).slice(0, 4).join(','),
+            author_nick: author.slice(0, 28) || 'B站UP主',
+            play_count: Number(x.play) || 0,
+            pub_ts: (Number(x.pubdate) || 0) * 1000,
+          });
+        }
+
+        const picked = Array.from(byBvid.values())
+          .sort((a, b) => (b.pub_ts - a.pub_ts) || (b.play_count - a.play_count))
+          .slice(0, 60);
+
+        let starAdded = 0;
+        for (const c of picked) {
+          const exists = await db.qGet('SELECT id FROM clips WHERE star_slug = ? AND bvid = ?', slug, c.bvid);
+          if (exists) {
+            await db.qRun(`
+              UPDATE clips SET title = ?, description = ?, cover_url = ?, duration = ?, tags = ?, author_nick = ?, play_count = ?, pub_ts = ?
+              WHERE id = ?
+            `, c.title, c.description, c.cover_url, c.duration, c.tags, c.author_nick, c.play_count, c.pub_ts, exists.id);
+            updated++;
+          } else {
+            await db.qRun(`
+              INSERT INTO clips (star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick, status, bvid, description, play_count, pub_ts, source, created_at)
+              VALUES (?, ?, 'bilibili', ?, ?, ?, ?, 0, ?, 'approved', ?, ?, ?, ?, 'bili_auto', ?)
+            `, slug, c.title, c.url, c.cover_url, c.duration, c.tags, c.author_nick, c.bvid, c.description, c.play_count, c.pub_ts, c.pub_ts || Date.now());
+            added++;
+            starAdded++;
+          }
+        }
+        perStar[slug] = { matched: picked.length, added: starAdded };
+      }
+
+      lastBiliSyncAt = Date.now();
+      invalidateHomeCache();
+      await recordBiliSyncRun({
+        at: lastBiliSyncAt,
+        trigger,
+        target: targetSlug || 'all',
+        ok: true,
+        added,
+        updated,
+      });
+      if (log) log(`[bili-sync] trigger=${trigger} target=${targetSlug || 'all'} added=${added} updated=${updated}`);
+      return { ok: true, added, updated, per_star: perStar, synced_at: lastBiliSyncAt };
+    } catch (e) {
+      const errMsg = String(e && e.message || e);
+      await recordBiliSyncRun({
+        at: Date.now(),
+        trigger,
+        target: targetSlug || 'all',
+        ok: false,
+        added: 0,
+        updated: 0,
+        error: errMsg.slice(0, 120),
+      });
+      if (log) log(`[bili-sync] error trigger=${trigger}: ${errMsg}`);
+      return { ok: false, error: errMsg };
+    } finally {
+      biliSyncRunning = false;
+    }
+  }
+
+  // 启动 10 秒后检查数据库持久化记录：若空库或距上次同步已满 2 小时则自动补扫，不再因重启重置倒计时
+  const biliBootTimer = setTimeout(async () => {
+    try {
+      const [cntRow, meta] = await Promise.all([
+        db.qGet("SELECT COUNT(*) AS c FROM clips WHERE source = 'bili_auto' AND status = 'approved'"),
+        getBiliSyncMeta(),
+      ]);
+      const cnt = Number(cntRow && cntRow.c) || 0;
+      const elapsed = Date.now() - (Number(meta.last_sync_at) || 0);
+      if (cnt < 6 || !meta.last_sync_at || elapsed >= BILI_SYNC_INTERVAL_MS) {
+        await syncBiliClips('', 'boot');
+      }
+    } catch {}
+  }, 10000);
+  const biliSyncTimer = setInterval(() => { syncBiliClips('', 'auto'); }, BILI_SYNC_INTERVAL_MS);
+
+  // 定期清理孤儿上传文件（数据库不再引用且超过 1 小时的 /uploads/* 文件）
+  async function cleanupOrphanUploads(minAgeMs = 3600 * 1000) {
+    let files = [];
+    try { files = fs.readdirSync(uploadsDir); } catch { return { scanned: 0, removed: 0, freed_bytes: 0 }; }
+    const [pRows, cRows, gRows, ctRows] = await Promise.all([
+      db.qAll("SELECT cover_url FROM star_profiles WHERE cover_url LIKE '/uploads/%'"),
+      db.qAll("SELECT cover_url, url FROM clips WHERE cover_url LIKE '/uploads/%' OR url LIKE '/uploads/%'"),
+      db.qAll("SELECT image_url FROM gallery_items WHERE image_url LIKE '/uploads/%'"),
+      db.qAll("SELECT avatar_url FROM community_contributors WHERE avatar_url LIKE '/uploads/%'").catch(() => []),
+    ]);
+    const used = new Set();
+    const mark = (u) => {
+      const s = String(u || '').trim();
+      if (s.startsWith('/uploads/')) used.add(path.basename(s.split('?')[0]));
+    };
+    for (const r of pRows) mark(r.cover_url);
+    for (const r of cRows) { mark(r.cover_url); mark(r.url); }
+    for (const r of gRows) mark(r.image_url);
+    for (const r of ctRows) mark(r.avatar_url);
+
+    const nowMs = Date.now();
+    let removed = 0;
+    let freedBytes = 0;
+    for (const name of files) {
+      if (!name || name.startsWith('.') || used.has(name)) continue;
+      const fp = path.join(uploadsDir, name);
+      try {
+        const st = fs.statSync(fp);
+        if (!st.isFile()) continue;
+        if (nowMs - st.mtimeMs < minAgeMs) continue;
+        fs.unlinkSync(fp);
+        removed++;
+        freedBytes += st.size;
+      } catch {}
+    }
+    return { scanned: files.length, removed, freed_bytes: freedBytes };
+  }
+  const orphanCleanTimer = setInterval(() => {
+    cleanupOrphanUploads().catch(() => {});
+  }, 6 * 3600 * 1000);
+  orphanCleanTimer.unref();
+
+  async function checkIpBanned(ip) {
+    const ipHash = hashClientIp(ip);
+    const nowMs = Date.now();
+    const row = await db.qGet('SELECT ip_hash, reason, expires_at FROM banned_ips WHERE ip_hash = ? AND expires_at > ?', ipHash, nowMs);
+    return { ipHash, ban: row || null };
+  }
+
+  // ---------- 全站访客统计（匿名不可逆哈希 UV/PV，不存明文 IP） ----------
+  function beijingDayStr(ms = Date.now()) {
+    const d = new Date(ms + 8 * 3600 * 1000);
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${dd}`;
+  }
+  const BOT_UA_RE = /bot|spider|crawl|slurp|curl|wget|python|go-http-client|uptime|monitor|lighthouse|pingdom|datadog|axios|node-fetch|postman/i;
+  let siteVisitCache = { day: '', total_uv: 0, today_uv: 0, total_pv: 0, loaded_at: 0 };
+  const visitDebounce = new Map();
+
+  async function getSiteVisitStats(force = false) {
+    const day = beijingDayStr();
+    const nowMs = Date.now();
+    if (!force && siteVisitCache.day === day && nowMs - siteVisitCache.loaded_at < 30000) {
+      return {
+        total_uv: siteVisitCache.total_uv,
+        today_uv: siteVisitCache.today_uv,
+        total_pv: siteVisitCache.total_pv,
+      };
+    }
+    try {
+      const [totRow, dayRow] = await Promise.all([
+        db.qGet('SELECT COUNT(*) AS uv, COALESCE(SUM(visits), 0) AS pv FROM site_visitors'),
+        db.qGet('SELECT COUNT(*) AS uv FROM site_daily_visits WHERE day = ?', day),
+      ]);
+      siteVisitCache = {
+        day,
+        total_uv: Number(totRow && totRow.uv) || 0,
+        today_uv: Number(dayRow && dayRow.uv) || 0,
+        total_pv: Number(totRow && totRow.pv) || 0,
+        loaded_at: nowMs,
+      };
+    } catch {}
+    return {
+      total_uv: siteVisitCache.total_uv,
+      today_uv: siteVisitCache.today_uv,
+      total_pv: siteVisitCache.total_pv,
+    };
+  }
+
+  async function recordSiteVisit(req, ip) {
+    const ua = String(req.headers['user-agent'] || '').trim();
+    if (!ua || BOT_UA_RE.test(ua)) return;
+    const cleanIp = String(ip || '').trim();
+    if (!cleanIp || cleanIp === '127.0.0.1' || cleanIp === '::1') return;
+    const nowMs = Date.now();
+    const day = beijingDayStr(nowMs);
+    const uaKey = ua.slice(0, 96).toLowerCase();
+    const vHash = crypto.createHash('sha256').update(`niuniu-uv:${cleanIp}|${uaKey}`).digest('hex').slice(0, 24);
+    const dKey = `${day}:${vHash}`;
+    const prev = visitDebounce.get(dKey) || 0;
+    if (nowMs - prev < 30 * 60 * 1000) return;
+    if (visitDebounce.size > 12000) {
+      for (const [k, ts] of visitDebounce.entries()) {
+        if (!k.startsWith(day + ':') || nowMs - ts > 30 * 60 * 1000) visitDebounce.delete(k);
+      }
+    }
+    visitDebounce.set(dKey, nowMs);
+    try {
+      const [rTot, rDay] = await Promise.all([
+        db.qGet(
+          `INSERT INTO site_visitors (visitor_hash, first_seen, last_seen, visits)
+           VALUES (?, ?, ?, 1)
+           ON CONFLICT (visitor_hash) DO UPDATE SET last_seen = EXCLUDED.last_seen, visits = site_visitors.visits + 1
+           RETURNING (xmax = 0) AS is_new`,
+          vHash, nowMs, nowMs
+        ),
+        db.qGet(
+          `INSERT INTO site_daily_visits (day, visitor_hash, hits)
+           VALUES (?, ?, 1)
+           ON CONFLICT (day, visitor_hash) DO UPDATE SET hits = site_daily_visits.hits + 1
+           RETURNING (xmax = 0) AS is_new_today`,
+          day, vHash
+        ),
+      ]);
+      if (siteVisitCache.day !== day) {
+        await getSiteVisitStats(true);
+      } else if (siteVisitCache.loaded_at > 0) {
+        if (rTot && rTot.is_new) siteVisitCache.total_uv += 1;
+        if (rDay && rDay.is_new_today) siteVisitCache.today_uv += 1;
+        siteVisitCache.total_pv += 1;
+      }
+      if ((rTot && rTot.is_new) || (rDay && rDay.is_new_today)) {
+        // 新访客到来时顺手触发一次静默刷新，让后续请求很快看到最新数字
+        homeCacheAt = 0;
+      }
+    } catch {}
+  }
+
+  // ---------- 全站切片库分页检索 ----------
+  async function queryAllClips({ star = 'all', q = '', sort = 'latest', page = 1, limit = 24 } = {}) {
+    const cleanStar = String(star || 'all').trim().toLowerCase();
+    const filterStar = cleanStar !== 'all' && STAR_BY_SLUG.has(cleanStar) ? cleanStar : '';
+    const kw = safeStr(q, 40);
+    const pg = Math.max(1, Math.min(200, Number.parseInt(page, 10) || 1));
+    const lim = Math.max(6, Math.min(48, Number.parseInt(limit, 10) || 24));
+    const offset = (pg - 1) * lim;
+
+    const where = ["status = 'approved'"];
+    const params = [];
+    if (filterStar) {
+      where.push('star_slug = ?');
+      params.push(filterStar);
+    }
+    if (kw) {
+      const like = `%${kw}%`;
+      where.push('(title ILIKE ? OR description ILIKE ? OR author_nick ILIKE ? OR tags ILIKE ?)');
+      params.push(like, like, like, like);
+    }
+    const whereSql = where.join(' AND ');
+    const orderSql = sort === 'play'
+      ? 'play_count DESC, COALESCE(NULLIF(pub_ts, 0), created_at) DESC, id DESC'
+      : 'featured DESC, COALESCE(NULLIF(pub_ts, 0), created_at) DESC, play_count DESC, id DESC';
+
+    const [totRow, starCntRows, rows, profileRows] = await Promise.all([
+      db.qGet(`SELECT COUNT(*) AS c FROM clips WHERE ${whereSql}`, ...params),
+      db.qAll("SELECT star_slug, COUNT(*) AS c FROM clips WHERE status = 'approved' GROUP BY star_slug"),
+      db.qAll(
+        `SELECT id, star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick,
+                bvid, description, play_count, pub_ts, source, member_verified, created_at
+         FROM clips WHERE ${whereSql}
+         ORDER BY ${orderSql}
+         LIMIT ? OFFSET ?`,
+        ...params, lim, offset
+      ),
+      db.qAll('SELECT slug, room_id, name, accent_color FROM star_profiles'),
+    ]);
+
+    const starMeta = new Map();
+    for (const p of profileRows) {
+      starMeta.set(p.slug, {
+        slug: p.slug,
+        name: p.name,
+        accent_color: p.accent_color,
+        avatar_proxy: `/api/room-avatar/${encodeURIComponent(p.room_id)}`,
+      });
+    }
+    const countsByStar = {};
+    let allTotal = 0;
+    for (const r of starCntRows) {
+      const n = Number(r.c) || 0;
+      countsByStar[r.star_slug] = n;
+      allTotal += n;
+    }
+    const total = Number(totRow && totRow.c) || 0;
+    const items = rows.map((r) => ({
+      ...r,
+      play_count: Number(r.play_count) || 0,
+      pub_ts: Number(r.pub_ts) || 0,
+      created_at: Number(r.created_at) || 0,
+      star: starMeta.get(r.star_slug) || null,
+    }));
+    return {
+      total,
+      all_total: allTotal,
+      page: pg,
+      limit: lim,
+      has_more: offset + items.length < total,
+      counts_by_star: countsByStar,
+      items,
+    };
+  }
+
+  let homeCacheStr = '';
+  let homeCacheAt = 0;
+  let homeInFlight = null;
+  function invalidateHomeCache() { homeCacheStr = ''; homeCacheAt = 0; }
+
+  // ---------- HTTP 路由分发（返回 true 表示已处理） ----------
+  async function handleRequest(req, res, url, pathname, sendJson) {
+    if (pathname === '/api/bili-cover') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return true;
+      }
+      await serveBiliCover(req, res, url.searchParams.get('url') || '');
+      return true;
+    }
+
+    const mgha = pathname.match(/^\/api\/gh-avatar\/([a-zA-Z0-9-]{1,39})$/);
+    if (mgha) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return true;
+      }
+      await serveGithubAvatar(req, res, mgha[1]);
+      return true;
+    }
+
+    if (pathname.startsWith('/uploads/')) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return true;
+      }
+      serveUpload(req, res, pathname.slice('/uploads/'.length));
+      return true;
+    }
+
+    // /api/member/ledger 由 server.mjs 处理
+    if (pathname === '/api/member/ledger') {
+      return false;
+    }
+
+    if (!pathname.startsWith('/api/cosmos') && !pathname.startsWith('/api/admin') && !pathname.startsWith('/api/member')) {
+      return false;
+    }
+
+    if (req.method === 'POST' && (pathname.startsWith('/api/member/') || pathname.startsWith('/api/admin/'))) {
+      if (!verifySameOriginPost(req, res, sendJson)) return true;
+    }
+
+    const ip = getClientIp(req);
+
+    try {
+    // ===== 独立水友账号接口（/api/member/*） =====
+    if (pathname === '/api/member/captcha' && req.method === 'GET') {
+      if (!checkRateLimit(ip, 'member_captcha', 30, 60 * 1000)) {
+        sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+        return true;
+      }
+      sendJson(res, 200, createCaptcha());
+      return true;
+    }
+
+    if (pathname === '/api/member/register' && req.method === 'POST') {
+      const { ipHash, ban } = await checkIpBanned(ip);
+      if (ban) {
+        sendJson(res, 403, { error: '当前网络已被临时限制操作' });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024);
+      if (body.website && String(body.website).trim() !== '') {
+        sendJson(res, 400, { error: '请求异常，请刷新重试' });
+        return true;
+      }
+      if (!consumeCaptcha(body.captcha_id, body.captcha_answer)) {
+        sendJson(res, 400, { error: '验证码错误或已过期，请刷新重试' });
+        return true;
+      }
+      const uCheck = normalizeMemberUsername(body.username);
+      if (!uCheck.ok) { sendJson(res, 400, { error: uCheck.error }); return true; }
+      const pCheck = validateMemberPassword(body.password);
+      if (!pCheck.ok) { sendJson(res, 400, { error: pCheck.error }); return true; }
+
+      const nowMs = Date.now();
+      const cntRow = await db.qGet(
+        'SELECT COUNT(*) AS c FROM member_users WHERE ip_hash = ? AND created_at >= ?',
+        ipHash,
+        nowMs - 24 * 3600 * 1000
+      );
+      if (Number(cntRow && cntRow.c) >= 5) {
+        sendJson(res, 429, { error: '当前网络 24 小时内注册数量已达上限，请明天再试' });
+        return true;
+      }
+
+      const displayName = safeStr(body.display_name || uCheck.username, 24) || uCheck.username;
+      const pwHash = await hashPassword(pCheck.password);
+      let created;
+      try {
+        created = await db.qGet(
+          `INSERT INTO member_users (
+             username, username_lower, display_name, password_hash,
+             huya_uid, huya_nick, huya_avatar, bound_at,
+             leaderboard_visibility, profile_public, disabled,
+             ip_hash, created_at, last_login_at, updated_at
+           ) VALUES (?, ?, ?, ?, NULL, '', '', 0, 'anonymous', 0, 0, ?, ?, ?, ?)
+           RETURNING id, username, display_name, huya_uid, huya_nick, huya_avatar, bound_at,
+                     leaderboard_visibility, profile_public, created_at, last_login_at`,
+          uCheck.username, uCheck.username_lower, displayName, pwHash, ipHash, nowMs, nowMs, nowMs
+        );
+      } catch (e) {
+        if (e && e.code === '23505') {
+          sendJson(res, 409, { error: '该用户名已被注册，请换一个试试' });
+          return true;
+        }
+        throw e;
+      }
+      const token = crypto.randomBytes(32).toString('hex');
+      await db.qRun(
+        'INSERT INTO member_sessions (token, member_id, expires_at, created_at) VALUES (?, ?, ?, ?)',
+        token, created.id, nowMs + MEMBER_SESSION_TTL_MS, nowMs
+      );
+      const cookie = buildCookie('nn_member_sid', token, Math.floor(MEMBER_SESSION_TTL_MS / 1000), req);
+      sendJson(res, 200, { ok: true, member: sanitizeMember(created) }, { 'Set-Cookie': cookie });
+      return true;
+    }
+
+    if (pathname === '/api/member/login' && req.method === 'POST') {
+      if (!checkRateLimit(ip, 'member_login', 15, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '登录尝试过多，请 10 分钟后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024);
+      const rawUser = String(body.username || '').normalize('NFKC').replace(MEMBER_CTRL_RE, '').trim();
+      const userLower = rawUser.toLowerCase();
+      const password = String(body.password || '');
+      if (!userLower || !password) {
+        sendJson(res, 400, { error: '请输入用户名和密码' });
+        return true;
+      }
+      const user = await db.qGet('SELECT * FROM member_users WHERE username_lower = ?', userLower);
+      if (!user) {
+        sendJson(res, 401, { error: '用户名或密码错误' });
+        return true;
+      }
+      const okPw = await verifyPassword(password, user.password_hash);
+      if (!okPw) {
+        sendJson(res, 401, { error: '用户名或密码错误' });
+        return true;
+      }
+      if (Number(user.disabled)) {
+        sendJson(res, 403, { error: '该账号已被管理员停用' });
+        return true;
+      }
+      const token = crypto.randomBytes(32).toString('hex');
+      const nowMs = Date.now();
+      await db.qRun(
+        'INSERT INTO member_sessions (token, member_id, expires_at, created_at) VALUES (?, ?, ?, ?)',
+        token, user.id, nowMs + MEMBER_SESSION_TTL_MS, nowMs
+      );
+      await db.qRun('UPDATE member_users SET last_login_at = ? WHERE id = ?', nowMs, user.id);
+      const cookie = buildCookie('nn_member_sid', token, Math.floor(MEMBER_SESSION_TTL_MS / 1000), req);
+      sendJson(res, 200, { ok: true, member: sanitizeMember({ ...user, last_login_at: nowMs }) }, { 'Set-Cookie': cookie });
+      return true;
+    }
+
+    if (pathname === '/api/member/logout' && req.method === 'POST') {
+      const cookies = parseCookies(req);
+      const token = String(cookies.nn_member_sid || '').trim();
+      if (token && token.length >= 20) {
+        try { await db.qRun('DELETE FROM member_sessions WHERE token = ?', token); } catch {}
+      }
+      const cookie = buildCookie('nn_member_sid', '', 0, req);
+      sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie });
+      return true;
+    }
+
+    if (pathname === '/api/member/me' && req.method === 'GET') {
+      const [member, admin, policy] = await Promise.all([
+        getMemberFromReq(req),
+        getAdminFromReq(req),
+        getRevenuePolicy(),
+      ]);
+      sendJson(res, 200, {
+        logged_in: Boolean(member),
+        member: member ? sanitizeMember(member) : null,
+        is_super_admin: Boolean(admin && admin.role === 'super_admin'),
+        is_admin: Boolean(admin),
+        revenue_policy: policy,
+      });
+      return true;
+    }
+
+    if (pathname === '/api/member/password' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      if (!checkRateLimit(`m:${member.id}`, 'member_password', 10, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024);
+      const oldPw = String(body.old_password || '');
+      const pCheck = validateMemberPassword(body.new_password);
+      if (!pCheck.ok) { sendJson(res, 400, { error: pCheck.error }); return true; }
+      const row = await db.qGet('SELECT password_hash FROM member_users WHERE id = ?', member.id);
+      if (!row || !(await verifyPassword(oldPw, row.password_hash))) {
+        sendJson(res, 400, { error: '原密码不正确' });
+        return true;
+      }
+      const nextHash = await hashPassword(pCheck.password);
+      await db.qRun('UPDATE member_users SET password_hash = ?, updated_at = ? WHERE id = ?', nextHash, Date.now(), member.id);
+      await db.qRun('DELETE FROM member_sessions WHERE member_id = ? AND token <> ?', member.id, member.token);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    if (pathname === '/api/member/delete' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      if (!checkRateLimit(ip, 'member_delete', 5, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024);
+      const pw = String(body.password || '');
+      const row = await db.qGet('SELECT password_hash FROM member_users WHERE id = ?', member.id);
+      if (!row || !(await verifyPassword(pw, row.password_hash))) {
+        sendJson(res, 400, { error: '密码验证失败' });
+        return true;
+      }
+      await db.qRun('DELETE FROM member_users WHERE id = ?', member.id);
+      invalidatePrivacyState({ clearHome: true });
+      const cookie = buildCookie('nn_member_sid', '', 0, req);
+      sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie });
+      return true;
+    }
+
+    // ===== 6 位弹幕反向认证绑定与防劫持找回密码 =====
+    if (pathname === '/api/member/huya/bind/start' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      if (!checkRateLimit(`m:${member.id}`, 'member_bind_start', 5, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '获取验证码太频繁，请稍后再试' });
+        return true;
+      }
+      if (member.huya_uid) {
+        sendJson(res, 409, { error: '已绑定虎牙账号，如需换绑请先解绑' });
+        return true;
+      }
+      const nowMs = Date.now();
+      const expiresAt = nowMs + HUYA_CODE_TTL_MS;
+      await db.qRun(
+        "UPDATE member_huya_codes SET used_at = ? WHERE member_id = ? AND purpose = 'bind' AND used_at = 0",
+        nowMs, member.id
+      );
+      let code = '';
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = generateHuyaPhraseCode();
+        try {
+          await db.qRun(
+            `INSERT INTO member_huya_codes (member_id, purpose, code, target_huya_uid, challenge_token_hash, expires_at, used_at, created_at)
+             VALUES (?, 'bind', ?, '', '', ?, 0, ?)`,
+            member.id, candidate, expiresAt, nowMs
+          );
+          code = candidate;
+          break;
+        } catch (e) {
+          if (!(e && e.code === '23505')) throw e;
+        }
+      }
+      if (!code) {
+        sendJson(res, 500, { error: '生成暗号失败，请稍后重试' });
+        return true;
+      }
+      const { rooms, collector_degraded } = await getBindRoomsAndHealth();
+      sendJson(res, 200, {
+        ok: true,
+        code,
+        code_text: `牛牛暗号 ${code}`,
+        expires_at: expiresAt,
+        rooms,
+        collector_degraded,
+      });
+      return true;
+    }
+
+    if (pathname === '/api/member/huya/bind/verify' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      if (!checkRateLimit(`m:${member.id}`, 'member_bind_verify', 40, 2 * 60 * 1000)) {
+        sendJson(res, 429, { error: '核验过于频繁，请稍后再试' });
+        return true;
+      }
+      const codeRow = await db.qGet(
+        `SELECT id, code, created_at, expires_at
+         FROM member_huya_codes
+         WHERE member_id = ? AND purpose = 'bind' AND used_at = 0
+         ORDER BY created_at DESC LIMIT 1`,
+        member.id
+      );
+      const nowMs = Date.now();
+      if (!codeRow || Number(codeRow.expires_at) < nowMs) {
+        sendJson(res, 200, { ok: false, status: 'expired' });
+        return true;
+      }
+      const re = buildHuyaCodeRegex('bind', codeRow.code);
+      const match = await db.qGet(
+        `SELECT c.uid,
+                COALESCE(NULLIF(u.nick, ''), NULLIF(c.nick, ''), '虎牙水友') AS nick,
+                COALESCE(NULLIF(u.avatar, ''), c.avatar, '') AS avatar
+         FROM chats c
+         LEFT JOIN users u ON u.uid = c.uid
+         WHERE c.uid ~ '^[1-9][0-9]{4,20}$'
+           AND c.ts >= ? AND c.ts <= ?
+           AND c.content ~ ?
+         ORDER BY c.ts ASC, c.id ASC
+         LIMIT 1`,
+        Number(codeRow.created_at) - 10000,
+        Number(codeRow.expires_at) + 15000,
+        re
+      );
+      if (!match) {
+        sendJson(res, 200, { ok: true, status: 'pending', expires_at: Number(codeRow.expires_at) });
+        return true;
+      }
+      let updatedMember;
+      try {
+        updatedMember = await db.withTx(async (tx) => {
+          const used = await tx.qGet(
+            'UPDATE member_huya_codes SET used_at = ? WHERE id = ? AND used_at = 0 AND expires_at >= ? RETURNING id',
+            nowMs, codeRow.id, nowMs
+          );
+          if (!used) return { expired: true };
+          const row = await tx.qGet(
+            `UPDATE member_users
+             SET huya_uid = ?, huya_nick = ?, huya_avatar = ?, bound_at = ?, updated_at = ?
+             WHERE id = ?
+             RETURNING id, username, display_name, huya_uid, huya_nick, huya_avatar, bound_at,
+                       leaderboard_visibility, profile_public, created_at, last_login_at`,
+            String(match.uid), String(match.nick || '虎牙水友'), String(match.avatar || ''), nowMs, nowMs, member.id
+          );
+          return { member: row };
+        });
+      } catch (e) {
+        if (e && e.code === '23505') {
+          sendJson(res, 409, { error: '该虎牙账号已被其他水友绑定', code: 'HUYA_UID_TAKEN' });
+          return true;
+        }
+        throw e;
+      }
+      if (updatedMember && updatedMember.expired) {
+        sendJson(res, 200, { ok: false, status: 'expired' });
+        return true;
+      }
+      invalidatePrivacyState({ clearHome: true });
+      sendJson(res, 200, { ok: true, status: 'bound', member: sanitizeMember(updatedMember.member) });
+      return true;
+    }
+
+    if (pathname === '/api/member/huya/unbind' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      if (!member.huya_uid) { sendJson(res, 400, { error: '当前账号尚未绑定虎牙账号' }); return true; }
+      if (!checkRateLimit(`m:${member.id}`, 'member_unbind', 5, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024);
+      const pw = String(body.password || '');
+      const row = await db.qGet('SELECT password_hash FROM member_users WHERE id = ?', member.id);
+      if (!row || !(await verifyPassword(pw, row.password_hash))) {
+        sendJson(res, 400, { error: '密码不正确' });
+        return true;
+      }
+      const updated = await db.qGet(
+        `UPDATE member_users
+         SET huya_uid = NULL, huya_nick = '', huya_avatar = '', bound_at = 0,
+             leaderboard_visibility = 'anonymous', profile_public = 0, updated_at = ?
+         WHERE id = ?
+         RETURNING id, username, display_name, huya_uid, huya_nick, huya_avatar, bound_at,
+                   leaderboard_visibility, profile_public, created_at, last_login_at`,
+        Date.now(), member.id
+      );
+      invalidatePrivacyState({ clearHome: true });
+      sendJson(res, 200, { ok: true, member: sanitizeMember(updated) });
+      return true;
+    }
+
+    if (pathname === '/api/member/password/reset/start' && req.method === 'POST') {
+      if (!checkRateLimit(ip, 'member_reset_start', 5, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024);
+      const identifier = String(body.identifier || '').normalize('NFKC').replace(MEMBER_CTRL_RE, '').trim();
+      if (!identifier) {
+        sendJson(res, 400, { error: '请输入用户名或已绑定的虎牙 UID' });
+        return true;
+      }
+      const user = await db.qGet(
+        'SELECT id, username, huya_uid, disabled FROM member_users WHERE (username_lower = ? OR huya_uid = ?) AND disabled = 0 LIMIT 1',
+        identifier.toLowerCase(),
+        identifier
+      );
+      if (!user || !user.huya_uid) {
+        sendJson(res, 200, {
+          ok: false,
+          error: '若该账号存在且已绑定虎牙，将生成重置口令；未绑定虎牙暂不支持自助找回',
+        });
+        return true;
+      }
+      const nowMs = Date.now();
+      const recentCode = await db.qGet(
+        `SELECT id, created_at FROM member_huya_codes
+         WHERE member_id = ? AND purpose = 'reset_pw' AND used_at = 0
+         ORDER BY created_at DESC LIMIT 1`,
+        user.id
+      );
+      if (recentCode && (nowMs - Number(recentCode.created_at)) < HUYA_RESET_COOLDOWN_MS) {
+        sendJson(res, 429, { error: '请等待 60 秒后再重新生成重置口令' });
+        return true;
+      }
+      await db.qRun(
+        "UPDATE member_huya_codes SET used_at = ? WHERE member_id = ? AND purpose = 'reset_pw' AND used_at = 0",
+        nowMs, user.id
+      );
+      const resetToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
+      const expiresAt = nowMs + HUYA_CODE_TTL_MS;
+      let code = '';
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = generateHuyaPhraseCode();
+        try {
+          await db.qRun(
+            `INSERT INTO member_huya_codes (member_id, purpose, code, target_huya_uid, challenge_token_hash, expires_at, used_at, created_at)
+             VALUES (?, 'reset_pw', ?, ?, ?, ?, 0, ?)`,
+            user.id, candidate, String(user.huya_uid), tokenHash, expiresAt, nowMs
+          );
+          code = candidate;
+          break;
+        } catch (e) {
+          if (!(e && e.code === '23505')) throw e;
+        }
+      }
+      if (!code) {
+        sendJson(res, 500, { error: '生成重置暗号失败，请稍后重试' });
+        return true;
+      }
+      const { rooms, collector_degraded } = await getBindRoomsAndHealth();
+      const resetCookie = buildCookie('nn_reset_tok', resetToken, Math.floor(HUYA_CODE_TTL_MS / 1000), req, '/api/member/password/reset');
+      sendJson(res, 200, {
+        ok: true,
+        code,
+        code_text: `牛牛回家 ${code}`,
+        expires_at: expiresAt,
+        rooms,
+        collector_degraded,
+      }, { 'Set-Cookie': resetCookie });
+      return true;
+    }
+
+    if (pathname === '/api/member/password/reset/confirm' && req.method === 'POST') {
+      if (!checkRateLimit(ip, 'member_reset_confirm', 10, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+        return true;
+      }
+      const cookies = parseCookies(req);
+      const resetToken = String(cookies.nn_reset_tok || '').trim();
+      if (!resetToken || resetToken.length < 32) {
+        sendJson(res, 403, { error: '重置会话已失效或非发起设备，请重新发起找回密码', code: 'INVALID_RESET_TOKEN' });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024);
+      const identifier = String(body.identifier || '').normalize('NFKC').replace(MEMBER_CTRL_RE, '').trim();
+      const pCheck = validateMemberPassword(body.new_password);
+      if (!identifier) { sendJson(res, 400, { error: '请输入用户名或已绑定的虎牙 UID' }); return true; }
+      if (!pCheck.ok) { sendJson(res, 400, { error: pCheck.error }); return true; }
+
+      const tokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
+      const codeRow = await db.qGet(
+        `SELECT c.id, c.member_id, c.code, c.target_huya_uid, c.created_at, c.expires_at,
+                u.username, u.username_lower, u.huya_uid, u.disabled
+         FROM member_huya_codes c
+         JOIN member_users u ON u.id = c.member_id
+         WHERE c.purpose = 'reset_pw'
+           AND c.used_at = 0
+           AND c.challenge_token_hash = ?
+           AND u.disabled = 0
+         ORDER BY c.created_at DESC LIMIT 1`,
+        tokenHash
+      );
+      if (!codeRow) {
+        sendJson(res, 403, { error: '重置会话已失效或非发起设备，请重新发起找回密码', code: 'INVALID_RESET_TOKEN' });
+        return true;
+      }
+      const idLower = identifier.toLowerCase();
+      if (String(codeRow.username_lower) !== idLower && String(codeRow.huya_uid || '') !== identifier) {
+        sendJson(res, 403, { error: '重置会话已失效或非发起设备，请重新发起找回密码', code: 'INVALID_RESET_TOKEN' });
+        return true;
+      }
+      const nowMs = Date.now();
+      if (Number(codeRow.expires_at) < nowMs) {
+        sendJson(res, 200, { ok: false, status: 'expired' });
+        return true;
+      }
+      const re = buildHuyaCodeRegex('reset_pw', codeRow.code);
+      const match = await db.qGet(
+        `SELECT c.id
+         FROM chats c
+         WHERE c.uid = ?
+           AND c.ts >= ? AND c.ts <= ?
+           AND c.content ~ ?
+         ORDER BY c.ts ASC, c.id ASC
+         LIMIT 1`,
+        String(codeRow.target_huya_uid),
+        Number(codeRow.created_at) - 10000,
+        Number(codeRow.expires_at) + 15000,
+        re
+      );
+      if (!match) {
+        sendJson(res, 200, { ok: false, status: 'pending', expires_at: Number(codeRow.expires_at) });
+        return true;
+      }
+      const nextHash = await hashPassword(pCheck.password);
+      const txRes = await db.withTx(async (tx) => {
+        const used = await tx.qGet(
+          'UPDATE member_huya_codes SET used_at = ? WHERE id = ? AND used_at = 0 AND expires_at >= ? RETURNING id',
+          nowMs, codeRow.id, nowMs
+        );
+        if (!used) return { expired: true };
+        await tx.qRun('UPDATE member_users SET password_hash = ?, updated_at = ? WHERE id = ?', nextHash, nowMs, codeRow.member_id);
+        await tx.qRun('DELETE FROM member_sessions WHERE member_id = ?', codeRow.member_id);
+        return { ok: true };
+      });
+      if (txRes && txRes.expired) {
+        sendJson(res, 200, { ok: false, status: 'expired' });
+        return true;
+      }
+      const clearResetCookie = buildCookie('nn_reset_tok', '', 0, req, '/api/member/password/reset');
+      sendJson(res, 200, { ok: true, status: 'reset', username: String(codeRow.username) }, { 'Set-Cookie': clearResetCookie });
+      return true;
+    }
+
+    if (pathname === '/api/member/privacy' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      if (!member.huya_uid) { sendJson(res, 400, { error: '请先绑定虎牙账号后再设置隐私偏好' }); return true; }
+      if (!checkRateLimit(`m:${member.id}`, 'member_privacy', 30, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024);
+      const vis = String(body.leaderboard_visibility || '');
+      if (!['anonymous', 'masked', 'public'].includes(vis)) {
+        sendJson(res, 400, { error: '无效的榜单展示选项' });
+        return true;
+      }
+      const profilePublic = body.profile_public ? 1 : 0;
+      const updated = await db.qGet(
+        `UPDATE member_users
+         SET leaderboard_visibility = ?, profile_public = ?, updated_at = ?
+         WHERE id = ?
+         RETURNING id, username, display_name, huya_uid, huya_nick, huya_avatar, bound_at,
+                   leaderboard_visibility, profile_public, created_at, last_login_at`,
+        vis, profilePublic, Date.now(), member.id
+      );
+      invalidatePrivacyState({ clearHome: true });
+      sendJson(res, 200, { ok: true, member: sanitizeMember(updated) });
+      return true;
+    }
+
+    // ===== 公开接口 =====
+    if (pathname === '/api/cosmos/home' && req.method === 'GET') {
+      const visitPromise = recordSiteVisit(req, ip).catch(() => {});
+      const nowMs = Date.now();
+      const age = nowMs - homeCacheAt;
+      const startRefresh = () => {
+        if (!homeInFlight) {
+          homeInFlight = buildCosmosHome()
+            .then((obj) => {
+              homeCacheStr = JSON.stringify(obj);
+              homeCacheAt = Date.now();
+              return homeCacheStr;
+            })
+            .finally(() => { homeInFlight = null; });
+        }
+        return homeInFlight;
+      };
+      if (!homeCacheStr || age > 180000) {
+        await visitPromise;
+        await startRefresh();
+      } else if (age > 8000) {
+        startRefresh().catch(() => {});
+      }
+      sendJson(res, 200, homeCacheStr);
+      return true;
+    }
+
+    if (pathname === '/api/cosmos/clips' && req.method === 'GET') {
+      const data = await queryAllClips({
+        star: url.searchParams.get('star') || 'all',
+        q: url.searchParams.get('q') || '',
+        sort: url.searchParams.get('sort') || 'latest',
+        page: url.searchParams.get('page') || '1',
+        limit: url.searchParams.get('limit') || '24',
+      });
+      sendJson(res, 200, data);
+      return true;
+    }
+
+    const ms = pathname.match(/^\/api\/cosmos\/star\/([a-z0-9_-]+)$/i);
+    if (ms && req.method === 'GET') {
+      recordSiteVisit(req, ip).catch(() => {});
+      const detail = await buildStarDetail(ms[1]);
+      if (!detail) { sendJson(res, 404, { error: 'star not found' }); return true; }
+      sendJson(res, 200, detail);
+      return true;
+    }
+
+    // 轻量免注册水友投稿（先发后审：内容防线 + IP 封禁校验 + 自动通过上架 + 管理员可随时下架）
+    if (pathname === '/api/cosmos/submit/wall' && req.method === 'POST') {
+      const { ipHash, ban } = await checkIpBanned(ip);
+      if (ban) {
+        sendJson(res, 403, { error: '当前网络已被管理员临时限制投稿（24小时内），请文明发言' });
+        return true;
+      }
+      if (!checkRateLimit(ip, 'cosmos_submit', 8, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '提交太频繁啦，请过几分钟再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, 64 * 1024);
+      const member = await getMemberFromReq(req);
+      const memberId = member ? member.id : 0;
+      const memberVerified = (member && member.huya_uid) ? 1 : 0;
+      const slug = safeStr(body.star_slug, 32).toLowerCase();
+      const nick = memberVerified === 1
+        ? safeStr(member.huya_nick || member.display_name || member.username, 24)
+        : safeStr(body.nick, 24);
+      const huyaUid = memberVerified === 1 ? String(member.huya_uid) : '';
+      const content = safeStr(body.content, 240);
+      if (!STAR_BY_SLUG.has(slug)) { sendJson(res, 400, { error: '无效的主播星球' }); return true; }
+      if (!nick || nick.length < 1) { sendJson(res, 400, { error: '请填写你的昵称' }); return true; }
+      if (!content || content.length < 2) { sendJson(res, 400, { error: '应援留言至少写 2 个字哦' }); return true; }
+      const safeCheck = checkSubmissionSafety([nick, content], { allowUrl: false });
+      if (!safeCheck.ok) { sendJson(res, 400, { error: safeCheck.error }); return true; }
+      const info = await db.qRun(`
+        INSERT INTO wall_notes (star_slug, nick, huya_uid, content, pinned, likes, status, ip_hash, member_id, member_verified, created_at)
+        VALUES (?, ?, ?, ?, 0, 0, 'approved', ?, ?, ?, ?) RETURNING id
+      `, slug, nick, huyaUid, content, ipHash, memberId, memberVerified, Date.now());
+      invalidateHomeCache();
+      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, message: '留言已发布，已立刻挂上应援墙！' });
+      return true;
+    }
+
+    if (pathname === '/api/cosmos/submit/meme' && req.method === 'POST') {
+      const { ipHash, ban } = await checkIpBanned(ip);
+      if (ban) {
+        sendJson(res, 403, { error: '当前网络已被管理员临时限制投稿（24小时内），请文明发言' });
+        return true;
+      }
+      if (!checkRateLimit(ip, 'cosmos_submit', 8, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '投稿太频繁啦，请稍后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, 64 * 1024);
+      const member = await getMemberFromReq(req);
+      const memberId = member ? member.id : 0;
+      const memberVerified = (member && member.huya_uid) ? 1 : 0;
+      const slug = safeStr(body.star_slug, 32).toLowerCase();
+      const term = safeStr(body.term, 40);
+      const meaning = safeStr(body.meaning, 260);
+      const category = safeStr(body.category || '弹幕黑话', 20) || '弹幕黑话';
+      const example = safeStr(body.example, 160);
+      const authorNick = memberVerified === 1
+        ? safeStr(member.huya_nick || member.display_name || member.username, 24)
+        : (safeStr(body.author_nick || '匿名水友', 24) || '匿名水友');
+      if (!STAR_BY_SLUG.has(slug)) { sendJson(res, 400, { error: '无效的主播星球' }); return true; }
+      if (!term || !meaning) { sendJson(res, 400, { error: '请填写梗名和解释' }); return true; }
+      const safeCheck = checkSubmissionSafety([term, meaning, example, authorNick], { allowUrl: false });
+      if (!safeCheck.ok) { sendJson(res, 400, { error: safeCheck.error }); return true; }
+      const info = await db.qRun(`
+        INSERT INTO memes (star_slug, term, meaning, category, example, author_nick, status, ip_hash, member_id, member_verified, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?) RETURNING id
+      `, slug, term, meaning, category, example, authorNick, ipHash, memberId, memberVerified, Date.now());
+      invalidateHomeCache();
+      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, message: '新梗已发布，已立刻收录到梗百科！' });
+      return true;
+    }
+
+    if (pathname === '/api/cosmos/submit/clip' && req.method === 'POST') {
+      const { ipHash, ban } = await checkIpBanned(ip);
+      if (ban) {
+        sendJson(res, 403, { error: '当前网络已被管理员临时限制投稿（24小时内），请文明发言' });
+        return true;
+      }
+      if (!checkRateLimit(ip, 'cosmos_submit', 8, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '投稿太频繁啦，请稍后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, MAX_JSON_BODY);
+      const member = await getMemberFromReq(req);
+      const memberId = member ? member.id : 0;
+      const memberVerified = (member && member.huya_uid) ? 1 : 0;
+      const slug = safeStr(body.star_slug, 32).toLowerCase();
+      const title = safeStr(body.title, 80);
+      const clipUrl = safeHttpUrl(body.url);
+      const duration = safeStr(body.duration, 16);
+      const tags = safeStr(body.tags, 60);
+      const authorNick = memberVerified === 1
+        ? safeStr(member.huya_nick || member.display_name || member.username, 24)
+        : (safeStr(body.author_nick || '匿名水友', 24) || '匿名水友');
+      if (!STAR_BY_SLUG.has(slug)) { sendJson(res, 400, { error: '无效的主播星球' }); return true; }
+      if (!title || !clipUrl) { sendJson(res, 400, { error: '请填写切片标题与有效的 B站/抖音/虎牙 链接' }); return true; }
+      const safeCheck = checkSubmissionSafety([title, tags, authorNick], { allowUrl: true });
+      if (!safeCheck.ok) { sendJson(res, 400, { error: safeCheck.error }); return true; }
+      let coverUrl = safeImageUrl(body.cover_url);
+      if (!coverUrl && body.cover_data) {
+        const up = saveUploadedImage(body.cover_data);
+        if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
+        coverUrl = up.url;
+      }
+      const platform = safeStr(body.platform, 20) || detectPlatform(clipUrl);
+      const info = await db.qRun(`
+        INSERT INTO clips (star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick, status, ip_hash, member_id, member_verified, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'approved', ?, ?, ?, ?) RETURNING id
+      `, slug, title, platform, clipUrl, coverUrl, duration, tags, authorNick, ipHash, memberId, memberVerified, Date.now());
+      invalidateHomeCache();
+      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, message: '名场面切片已发布，已立刻上架！' });
+      return true;
+    }
+
+    if (pathname === '/api/cosmos/submit/gallery' && req.method === 'POST') {
+      const { ipHash, ban } = await checkIpBanned(ip);
+      if (ban) {
+        sendJson(res, 403, { error: '当前网络已被管理员临时限制投稿（24小时内），请文明发言' });
+        return true;
+      }
+      if (!checkRateLimit(ip, 'cosmos_upload', 6, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '图片上传太频繁啦，请稍后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, MAX_JSON_BODY);
+      const member = await getMemberFromReq(req);
+      const memberId = member ? member.id : 0;
+      const memberVerified = (member && member.huya_uid) ? 1 : 0;
+      const slug = safeStr(body.star_slug, 32).toLowerCase();
+      const kindRaw = safeStr(body.kind, 20);
+      const kind = ['wallpaper', 'sticker', 'fanart'].includes(kindRaw) ? kindRaw : 'wallpaper';
+      const title = safeStr(body.title, 60);
+      const aspectRaw = safeStr(body.aspect, 16);
+      const aspect = ['desktop', 'mobile', 'square'].includes(aspectRaw) ? aspectRaw : (kind === 'sticker' ? 'square' : 'desktop');
+      const tags = safeStr(body.tags, 60);
+      const authorNick = memberVerified === 1
+        ? safeStr(member.huya_nick || member.display_name || member.username, 24)
+        : (safeStr(body.author_nick || '水友投稿', 24) || '水友投稿');
+      const sourceUrl = safeHttpUrl(body.source_url);
+      if (!STAR_BY_SLUG.has(slug)) { sendJson(res, 400, { error: '无效的主播星球' }); return true; }
+      if (!title) { sendJson(res, 400, { error: '请给作品起个名字' }); return true; }
+      const safeCheck = checkSubmissionSafety([title, tags, authorNick], { allowUrl: false });
+      if (!safeCheck.ok) { sendJson(res, 400, { error: safeCheck.error }); return true; }
+      let imageUrl = '';
+      if (body.image_data) {
+        const up = saveUploadedImage(body.image_data);
+        if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
+        imageUrl = up.url;
+      } else {
+        imageUrl = safeImageUrl(body.image_url);
+      }
+      if (!imageUrl) { sendJson(res, 400, { error: '请上传图片文件' }); return true; }
+      const info = await db.qRun(`
+        INSERT INTO gallery_items (star_slug, kind, title, image_url, aspect, tags, author_nick, source_url, status, ip_hash, member_id, member_verified, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?) RETURNING id
+      `, slug, kind, title, imageUrl, aspect, tags, authorNick, sourceUrl, ipHash, memberId, memberVerified, Date.now());
+      invalidateHomeCache();
+      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, message: '图片投稿成功，已立刻公开展示！' });
+      return true;
+    }
+
+    const ml = pathname.match(/^\/api\/cosmos\/wall\/(\d+)\/like$/);
+    if (ml && req.method === 'POST') {
+      if (!checkRateLimit(ip, 'cosmos_like', 40, 60 * 1000)) {
+        sendJson(res, 429, { error: 'too many likes' });
+        return true;
+      }
+      const id = Number(ml[1]);
+      await db.qRun("UPDATE wall_notes SET likes = likes + 1 WHERE id = ? AND status = 'approved'", id);
+      const r = await db.qGet('SELECT likes FROM wall_notes WHERE id = ?', id);
+      invalidateHomeCache();
+      sendJson(res, 200, { ok: true, likes: Number(r && r.likes) || 0 });
+      return true;
+    }
+
+    const md = pathname.match(/^\/api\/cosmos\/gallery\/(\d+)\/(download|like)$/);
+    if (md && req.method === 'POST') {
+      if (!checkRateLimit(ip, 'cosmos_like', 60, 60 * 1000)) {
+        sendJson(res, 429, { error: 'too many requests' });
+        return true;
+      }
+      const id = Number(md[1]);
+      const col = md[2] === 'download' ? 'downloads' : 'likes';
+      await db.qRun(`UPDATE gallery_items SET ${col} = ${col} + 1 WHERE id = ? AND status = 'approved'`, id);
+      const r = await db.qGet(`SELECT ${col} AS v FROM gallery_items WHERE id = ?`, id);
+      invalidateHomeCache();
+      sendJson(res, 200, { ok: true, value: Number(r && r.v) || 0 });
+      return true;
+    }
+
+    // ===== 管理员认证接口 =====
+    if (pathname === '/api/admin/login' && req.method === 'POST') {
+      if (!checkRateLimit(ip, 'admin_login', 12, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '登录尝试过多，请 10 分钟后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024);
+      const username = safeStr(body.username, 32);
+      const password = String(body.password || '');
+      const user = await db.qGet('SELECT * FROM admin_users WHERE username = ?', username);
+      if (!user || Number(user.disabled) || !(await verifyPassword(password, user.password_hash))) {
+        sendJson(res, 401, { error: '账号或密码错误' });
+        return true;
+      }
+      const token = crypto.randomBytes(32).toString('hex');
+      const nowMs = Date.now();
+      await db.qRun('INSERT INTO admin_sessions (token, admin_id, expires_at, created_at) VALUES (?, ?, ?, ?)', token, user.id, nowMs + SESSION_TTL_MS, nowMs);
+      await db.qRun('UPDATE admin_users SET last_login_at = ? WHERE id = ?', nowMs, user.id);
+      await db.qRun('DELETE FROM admin_sessions WHERE expires_at < ?', nowMs);
+      const cookie = buildCookie('nn_admin_sid', token, Math.floor(SESSION_TTL_MS / 1000), req);
+      sendJson(res, 200, {
+        ok: true,
+        admin: {
+          id: Number(user.id),
+          username: user.username,
+          display_name: user.display_name,
+          role: user.role,
+          allowed_stars: safeJsonParse(user.allowed_stars, []),
+        },
+      }, { 'Set-Cookie': cookie });
+      return true;
+    }
+
+    if (pathname === '/api/admin/logout' && req.method === 'POST') {
+      const admin = await getAdminFromReq(req);
+      if (admin) {
+        await db.qRun('DELETE FROM admin_sessions WHERE token = ?', admin.token);
+      }
+      sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildCookie('nn_admin_sid', '', 0, req) });
+      return true;
+    }
+
+    if (pathname === '/api/admin/me' && req.method === 'GET') {
+      const admin = await getAdminFromReq(req);
+      if (!admin) { sendJson(res, 401, { error: '未登录' }); return true; }
+      const stars = (await db.qAll('SELECT slug, room_id, name, badge_name, is_core, theme_key, accent_color FROM star_profiles WHERE is_core = 0 ORDER BY orbit_tier ASC, orbit_angle ASC'))
+        .filter((s) => canManageStar(admin, s.slug))
+        .map((s) => ({ ...s, is_core: false, avatar_proxy: `/api/room-avatar/${encodeURIComponent(s.room_id)}` }));
+      sendJson(res, 200, {
+        admin: {
+          id: admin.id,
+          username: admin.username,
+          display_name: admin.display_name,
+          role: admin.role,
+          allowed_stars: admin.allowed_stars,
+        },
+        manageable_stars: stars,
+      });
+      return true;
+    }
+
+    // 以下全部需要管理员登录态
+    const admin = await getAdminFromReq(req);
+    if (!admin) {
+      sendJson(res, 401, { error: '请先登录管理员账号' });
+      return true;
+    }
+
+    // 上传图片（管理员直传）
+    if (pathname === '/api/admin/upload' && req.method === 'POST') {
+      const body = await readJsonBody(req, MAX_JSON_BODY);
+      const up = saveUploadedImage(body.image_data);
+      if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
+      sendJson(res, 201, { ok: true, url: up.url, bytes: up.bytes });
+      return true;
+    }
+
+    // 投稿巡检与收件箱（支持待审核历史稿件 + 最新自动上架巡检流 + 已下架恢复）
+    if (pathname === '/api/admin/pending' && req.method === 'GET') {
+      const filt = (rows) => rows.filter((r) => canManageStar(admin, r.star_slug));
+      const [
+        pNotes, pMemes, pClips, pGal,
+        rNotes, rGal, rMemes, rClips,
+        tNotes, tGal, tMemes, tClips,
+        aNotes, aMemes, aClips, aGal,
+      ] = await Promise.all([
+        db.qAll("SELECT * FROM wall_notes WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
+        db.qAll("SELECT * FROM memes WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
+        db.qAll("SELECT * FROM clips WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
+        db.qAll("SELECT * FROM gallery_items WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
+        db.qAll("SELECT * FROM wall_notes WHERE status = 'approved' ORDER BY created_at DESC LIMIT 40"),
+        db.qAll("SELECT * FROM gallery_items WHERE status = 'approved' ORDER BY created_at DESC LIMIT 40"),
+        db.qAll("SELECT * FROM memes WHERE status = 'approved' ORDER BY created_at DESC LIMIT 30"),
+        db.qAll("SELECT * FROM clips WHERE status = 'approved' AND COALESCE(source, '') != 'bili_auto' ORDER BY created_at DESC LIMIT 30"),
+        db.qAll("SELECT * FROM wall_notes WHERE status = 'rejected' ORDER BY created_at DESC LIMIT 20"),
+        db.qAll("SELECT * FROM gallery_items WHERE status = 'rejected' ORDER BY created_at DESC LIMIT 20"),
+        db.qAll("SELECT * FROM memes WHERE status = 'rejected' ORDER BY created_at DESC LIMIT 20"),
+        db.qAll("SELECT * FROM clips WHERE status = 'rejected' ORDER BY created_at DESC LIMIT 20"),
+        db.qAll("SELECT star_slug FROM wall_notes WHERE status = 'approved'"),
+        db.qAll("SELECT star_slug FROM memes WHERE status = 'approved'"),
+        db.qAll("SELECT star_slug FROM clips WHERE status = 'approved'"),
+        db.qAll("SELECT star_slug FROM gallery_items WHERE status = 'approved'"),
+      ]);
+      const notes = filt(pNotes);
+      const memes = filt(pMemes);
+      const clips = filt(pClips);
+      const gallery = filt(pGal);
+      const tagType = (rows, t) => rows.map((r) => ({ ...r, _type: t }));
+      const recent = [
+        ...tagType(filt(rNotes), 'wall'),
+        ...tagType(filt(rGal), 'gallery'),
+        ...tagType(filt(rMemes), 'meme'),
+        ...tagType(filt(rClips), 'clip'),
+      ].sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0)).slice(0, 60);
+
+      const takedowns = [
+        ...tagType(filt(tNotes), 'wall'),
+        ...tagType(filt(tGal), 'gallery'),
+        ...tagType(filt(tMemes), 'meme'),
+        ...tagType(filt(tClips), 'clip'),
+      ].sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0)).slice(0, 30);
+
+      const approvedCount = filt(aNotes).length + filt(aMemes).length + filt(aClips).length + filt(aGal).length;
+      const [activeBans, hiddenUids, biliSync] = await Promise.all([
+        db.qAll('SELECT ip_hash, reason, banned_by, expires_at, created_at FROM banned_ips WHERE expires_at > ? ORDER BY created_at DESC LIMIT 40', Date.now()),
+        admin.role === 'super_admin'
+          ? db.qAll('SELECT uid, nick, reason, added_by, created_at FROM hidden_uids ORDER BY created_at DESC LIMIT 100')
+          : Promise.resolve([]),
+        getBiliSyncMeta(),
+      ]);
+      sendJson(res, 200, {
+        total: notes.length + memes.length + clips.length + gallery.length,
+        approved_total: approvedCount,
+        takedown_total: takedowns.length,
+        notes, memes, clips, gallery,
+        recent,
+        takedowns,
+        active_bans: activeBans,
+        hidden_uids: hiddenUids,
+        bili_sync: biliSync,
+      });
+      return true;
+    }
+
+    // 总站长专属：隐私屏蔽名单（全站隐藏指定水友 UID 的弹幕检索、个人档案与欧非榜展示）
+    if (pathname === '/api/admin/privacy/hidden-uids' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理隐私屏蔽名单' }); return true; }
+      const body = await readJsonBody(req, 16 * 1024);
+      const uid = safeStr(body.uid, 32).replace(/[^\d]/g, '');
+      const reason = safeStr(body.reason || '本人隐私隐藏申请', 100) || '本人隐私隐藏申请';
+      if (!uid) { sendJson(res, 400, { error: '请输入有效的虎牙数字 UID' }); return true; }
+      const uRow = await db.qGet('SELECT nick FROM users WHERE uid = ?', uid);
+      const nick = safeStr(body.nick || (uRow && uRow.nick) || '', 32);
+      await db.qRun(`
+        INSERT INTO hidden_uids (uid, nick, reason, added_by, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (uid) DO UPDATE SET nick = EXCLUDED.nick, reason = EXCLUDED.reason, added_by = EXCLUDED.added_by, created_at = EXCLUDED.created_at
+      `, uid, nick, reason, admin.display_name || admin.username, Date.now());
+      invalidatePrivacyState({ clearHome: true, bumpEpoch: true });
+      await addAudit(admin, 'hide_uid', 'privacy', uid, `${nick || uid}: ${reason}`);
+      sendJson(res, 200, { ok: true, uid, nick });
+      return true;
+    }
+
+    if (pathname === '/api/admin/privacy/hidden-uids/remove' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理隐私屏蔽名单' }); return true; }
+      const body = await readJsonBody(req, 16 * 1024);
+      const uid = safeStr(body.uid, 32).replace(/[^\d]/g, '');
+      if (!uid) { sendJson(res, 400, { error: 'uid required' }); return true; }
+      await db.qRun('DELETE FROM hidden_uids WHERE uid = ?', uid);
+      invalidatePrivacyState({ clearHome: true, bumpEpoch: true });
+      await addAudit(admin, 'unhide_uid', 'privacy', uid, '取消隐私隐藏');
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // 总站长专属：全站流水隐私策略切换（admin_only ↔ bound_members）
+    if (pathname === '/api/admin/privacy/policy' && req.method === 'GET') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可查看全站隐私策略' }); return true; }
+      const [policy, statsRow] = await Promise.all([
+        getRevenuePolicy(),
+        db.qGet(`
+          SELECT COUNT(*) AS total_members,
+                 SUM(CASE WHEN huya_uid IS NOT NULL THEN 1 ELSE 0 END) AS bound_members,
+                 SUM(CASE WHEN huya_uid IS NOT NULL AND profile_public = 1 AND disabled = 0 THEN 1 ELSE 0 END) AS public_profiles,
+                 SUM(CASE WHEN disabled = 1 THEN 1 ELSE 0 END) AS disabled_members
+          FROM member_users
+        `),
+      ]);
+      sendJson(res, 200, {
+        policy,
+        stats: {
+          total_members: Number(statsRow && statsRow.total_members) || 0,
+          bound_members: Number(statsRow && statsRow.bound_members) || 0,
+          public_profiles: Number(statsRow && statsRow.public_profiles) || 0,
+          disabled_members: Number(statsRow && statsRow.disabled_members) || 0,
+        },
+      });
+      return true;
+    }
+
+    if (pathname === '/api/admin/privacy/policy' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可修改全站隐私策略' }); return true; }
+      const body = await readJsonBody(req, 16 * 1024);
+      const policy = String(body.policy || '');
+      if (policy !== 'admin_only' && policy !== 'bound_members') {
+        sendJson(res, 400, { error: '无效的策略值，仅支持 admin_only 或 bound_members' });
+        return true;
+      }
+      await db.qRun(
+        "INSERT INTO meta (key, value) VALUES ('privacy_revenue_policy', ?) ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value",
+        policy
+      );
+      await addAudit(admin, 'update_privacy_policy', 'privacy', 'revenue_policy', policy);
+      invalidatePrivacyState({ clearHome: true, bumpEpoch: true });
+      sendJson(res, 200, { ok: true, policy });
+      return true;
+    }
+
+    // 总站长专属：水友账号巡检与管理
+    if (pathname === '/api/admin/members' && req.method === 'GET') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可查看水友账号列表' }); return true; }
+      const q = safeStr(url.searchParams.get('q') || '', 40);
+      const bound = String(url.searchParams.get('bound') || 'all');
+      const page = Math.max(1, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1);
+      const limit = 30;
+      const offset = (page - 1) * limit;
+
+      const where = [];
+      const params = [];
+      if (bound === 'yes') where.push('huya_uid IS NOT NULL');
+      else if (bound === 'no') where.push('huya_uid IS NULL');
+      if (q) {
+        const like = `%${q}%`;
+        where.push('(username ILIKE ? OR display_name ILIKE ? OR huya_uid ILIKE ? OR huya_nick ILIKE ?)');
+        params.push(like, like, like, like);
+      }
+      const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+      const [statsRow, totalRow, rows] = await Promise.all([
+        db.qGet(`
+          SELECT COUNT(*) AS total_members,
+                 SUM(CASE WHEN huya_uid IS NOT NULL THEN 1 ELSE 0 END) AS bound_members,
+                 SUM(CASE WHEN huya_uid IS NOT NULL AND profile_public = 1 AND disabled = 0 THEN 1 ELSE 0 END) AS public_profiles,
+                 SUM(CASE WHEN disabled = 1 THEN 1 ELSE 0 END) AS disabled_members
+          FROM member_users
+        `),
+        db.qGet(`SELECT COUNT(*) AS c FROM member_users ${whereSql}`, ...params),
+        db.qAll(
+          `SELECT id, username, display_name, huya_uid, huya_nick, huya_avatar, bound_at,
+                  leaderboard_visibility, profile_public, disabled, created_at, last_login_at, updated_at
+           FROM member_users ${whereSql}
+           ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+          ...params, limit, offset
+        ),
+      ]);
+      const total = Number(totalRow && totalRow.c) || 0;
+      sendJson(res, 200, {
+        stats: {
+          total_members: Number(statsRow && statsRow.total_members) || 0,
+          bound_members: Number(statsRow && statsRow.bound_members) || 0,
+          public_profiles: Number(statsRow && statsRow.public_profiles) || 0,
+          disabled_members: Number(statsRow && statsRow.disabled_members) || 0,
+        },
+        items: rows.map((r) => ({ ...sanitizeMember(r), disabled: Number(r.disabled) === 1 })),
+        pagination: { page, limit, total, total_pages: Math.max(1, Math.ceil(total / limit)) },
+      });
+      return true;
+    }
+
+    const mam = pathname.match(/^\/api\/admin\/members\/(\d+)$/);
+    if (mam && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理水友账号' }); return true; }
+      const targetId = Number(mam[1]);
+      const target = await db.qGet('SELECT * FROM member_users WHERE id = ?', targetId);
+      if (!target) { sendJson(res, 404, { error: '水友账号不存在' }); return true; }
+      const body = await readJsonBody(req, 16 * 1024);
+      const nowMs = Date.now();
+      const details = [];
+      let nextDisabled = Number(target.disabled) === 1 ? 1 : 0;
+      let forceUnbind = Boolean(body.force_unbind_huya);
+
+      if (typeof body.disabled === 'boolean') {
+        nextDisabled = body.disabled ? 1 : 0;
+        if (nextDisabled === 0 && target.huya_uid && !forceUnbind) {
+          const conflict = await db.qGet(
+            'SELECT id, username FROM member_users WHERE huya_uid = ? AND disabled = 0 AND id <> ? LIMIT 1',
+            String(target.huya_uid), targetId
+          );
+          if (conflict) {
+            sendJson(res, 409, { error: `该账号绑定的虎牙 UID 已被「${conflict.username}」占用，请先强制解绑后再启用` });
+            return true;
+          }
+        }
+        details.push(nextDisabled ? 'disable' : 'enable');
+      }
+
+      if (forceUnbind) {
+        details.push(`force_unbind:${target.huya_uid || 'none'}`);
+      }
+
+      let updated;
+      try {
+        updated = await db.qGet(
+          forceUnbind
+            ? `UPDATE member_users
+               SET disabled = ?, huya_uid = NULL, huya_nick = '', huya_avatar = '', bound_at = 0,
+                   leaderboard_visibility = 'anonymous', profile_public = 0, updated_at = ?
+               WHERE id = ?
+               RETURNING id, username, display_name, huya_uid, huya_nick, huya_avatar, bound_at,
+                         leaderboard_visibility, profile_public, disabled, created_at, last_login_at, updated_at`
+            : `UPDATE member_users
+               SET disabled = ?, updated_at = ?
+               WHERE id = ?
+               RETURNING id, username, display_name, huya_uid, huya_nick, huya_avatar, bound_at,
+                         leaderboard_visibility, profile_public, disabled, created_at, last_login_at, updated_at`,
+          nextDisabled, nowMs, targetId
+        );
+      } catch (e) {
+        if (e && e.code === '23505') {
+          sendJson(res, 409, { error: '该虎牙 UID 已被其他启用中的水友账号绑定' });
+          return true;
+        }
+        throw e;
+      }
+
+      if (nextDisabled === 1) {
+        await db.qRun('DELETE FROM member_sessions WHERE member_id = ?', targetId);
+      }
+      await addAudit(admin, 'update_member', 'member_user', targetId, `${target.username}: ${details.join(',') || 'noop'}`);
+      invalidatePrivacyState({ clearHome: true });
+      sendJson(res, 200, { ok: true, member: { ...sanitizeMember(updated), disabled: Number(updated.disabled) === 1 } });
+      return true;
+    }
+
+    // 管理员解封 IP / 手动清理孤儿上传文件
+    if (pathname === '/api/admin/bans/unban' && req.method === 'POST') {
+      const body = await readJsonBody(req, 16 * 1024);
+      const ipHash = safeStr(body.ip_hash, 32);
+      if (!ipHash) { sendJson(res, 400, { error: 'ip_hash required' }); return true; }
+      await db.qRun('DELETE FROM banned_ips WHERE ip_hash = ?', ipHash);
+      await addAudit(admin, 'unban_ip', 'ip', ipHash, '提前解封');
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    if (pathname === '/api/admin/uploads/cleanup' && req.method === 'POST') {
+      const result = await cleanupOrphanUploads(5 * 60 * 1000);
+      await addAudit(admin, 'cleanup_uploads', 'uploads', 'all', `removed=${result.removed} freed=${result.freed_bytes}B`);
+      sendJson(res, 200, { ok: true, ...result });
+      return true;
+    }
+
+    // 审核动作（通过/恢复上架 / 下架 / 驳回 / 置顶 / 取消置顶 / 删除）
+    if (pathname === '/api/admin/moderate' && req.method === 'POST') {
+      const body = await readJsonBody(req, 32 * 1024);
+      const type = String(body.type || '');
+      const id = Number(body.id || 0);
+      const action = String(body.action || '');
+      const tableMap = { wall: 'wall_notes', meme: 'memes', clip: 'clips', gallery: 'gallery_items' };
+      const tbl = tableMap[type];
+      if (!tbl || !(id > 0)) { sendJson(res, 400, { error: '参数错误' }); return true; }
+      const item = await db.qGet(`SELECT * FROM ${tbl} WHERE id = ?`, id);
+      if (!item) { sendJson(res, 404, { error: '记录不存在' }); return true; }
+      if (!canManageStar(admin, item.star_slug)) { sendJson(res, 403, { error: '无权管理该主播内容' }); return true; }
+
+      if (action === 'approve') {
+        await db.qRun(`UPDATE ${tbl} SET status = 'approved' WHERE id = ?`, id);
+        if (tbl === 'clips' && item.bvid) {
+          await db.qRun('DELETE FROM bili_blocked WHERE star_slug = ? AND bvid = ?', item.star_slug, item.bvid);
+        }
+      } else if (action === 'reject' || action === 'takedown') {
+        await db.qRun(`UPDATE ${tbl} SET status = 'rejected' WHERE id = ?`, id);
+        if (tbl === 'clips' && item.bvid) {
+          await db.qRun('INSERT INTO bili_blocked (star_slug, bvid, created_at) VALUES (?, ?, ?) ON CONFLICT (star_slug, bvid) DO NOTHING', item.star_slug, item.bvid, Date.now());
+        }
+      } else if (action === 'delete') {
+        await db.qRun(`DELETE FROM ${tbl} WHERE id = ?`, id);
+        if (tbl === 'clips' && item.bvid) {
+          await db.qRun('INSERT INTO bili_blocked (star_slug, bvid, created_at) VALUES (?, ?, ?) ON CONFLICT (star_slug, bvid) DO NOTHING', item.star_slug, item.bvid, Date.now());
+        }
+      } else if (action === 'ban_ip_24h') {
+        await db.qRun(`UPDATE ${tbl} SET status = 'rejected' WHERE id = ?`, id);
+        const targetHash = safeStr(item.ip_hash, 32);
+        if (!targetHash) {
+          sendJson(res, 400, { error: '该条历史投稿未记录来源标识，已下架内容但无法封禁 IP' });
+          return true;
+        }
+        const nowMs = Date.now();
+        const reason = safeStr(`${item.star_slug}: ${item.title || item.term || item.content || ''}`, 120);
+        await db.qRun(`
+          INSERT INTO banned_ips (ip_hash, reason, banned_by, expires_at, created_at)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT (ip_hash) DO UPDATE SET reason = EXCLUDED.reason, banned_by = EXCLUDED.banned_by, expires_at = EXCLUDED.expires_at, created_at = EXCLUDED.created_at
+        `, targetHash, reason, admin.display_name || admin.username, nowMs + 24 * 3600 * 1000, nowMs);
+      } else if (action === 'pin' && tbl === 'wall_notes') {
+        await db.qRun('UPDATE wall_notes SET pinned = 1 WHERE id = ?', id);
+      } else if (action === 'unpin' && tbl === 'wall_notes') {
+        await db.qRun('UPDATE wall_notes SET pinned = 0 WHERE id = ?', id);
+      } else if (action === 'feature' && tbl === 'clips') {
+        await db.qRun('UPDATE clips SET featured = 1 WHERE id = ?', id);
+      } else if (action === 'unfeature' && tbl === 'clips') {
+        await db.qRun('UPDATE clips SET featured = 0 WHERE id = ?', id);
+      } else {
+        sendJson(res, 400, { error: '不支持的操作' });
+        return true;
+      }
+      await addAudit(admin, `moderate:${action}`, type, id, `${item.star_slug}: ${item.title || item.term || item.content || ''}`);
+      invalidateHomeCache();
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // 管理员查看单个主播完整内容（含已上架、待审核）
+    const mas = pathname.match(/^\/api\/admin\/star\/([a-z0-9_-]+)$/i);
+    if (mas && req.method === 'GET') {
+      const slug = mas[1].toLowerCase();
+      if (!canManageStar(admin, slug)) { sendJson(res, 403, { error: '无权查看该主播后台' }); return true; }
+      const profile = await db.qGet('SELECT * FROM star_profiles WHERE slug = ?', slug);
+      if (!profile) { sendJson(res, 404, { error: 'star not found' }); return true; }
+      const [memes, clips, gallery, notes] = await Promise.all([
+        db.qAll("SELECT * FROM memes WHERE star_slug = ? AND status != 'rejected' ORDER BY id DESC LIMIT 120", slug),
+        db.qAll("SELECT * FROM clips WHERE star_slug = ? AND status != 'rejected' ORDER BY featured DESC, id DESC LIMIT 120", slug),
+        db.qAll("SELECT * FROM gallery_items WHERE star_slug = ? AND status != 'rejected' ORDER BY id DESC LIMIT 150", slug),
+        db.qAll("SELECT * FROM wall_notes WHERE star_slug = ? AND status != 'rejected' ORDER BY pinned DESC, id DESC LIMIT 120", slug),
+      ]);
+      const isCore = Number(profile.is_core) === 1;
+      const defaultCover = isCore ? '' : `/stars/${encodeURIComponent(profile.slug)}/cover.jpg`;
+      const defs = defaultModulesFor(profile);
+      const parsedSchedule = safeJsonParse(profile.schedule_json, null);
+      const parsedNotices = safeJsonParse(profile.notices_json, null);
+      const parsedPersona = safeJsonParse(profile.persona_json, null);
+      const parsedMilestones = safeJsonParse(profile.milestones_json, null);
+      sendJson(res, 200, {
+        profile: {
+          ...profile,
+          tags: safeJsonParse(profile.tags_json, []),
+          schedule: Array.isArray(parsedSchedule) && parsedSchedule.length ? parsedSchedule : defs.schedule,
+          notices: Array.isArray(parsedNotices) && parsedNotices.length ? parsedNotices : defs.notices,
+          persona: Array.isArray(parsedPersona) && parsedPersona.length ? parsedPersona : defs.persona,
+          milestones: Array.isArray(parsedMilestones) && parsedMilestones.length ? parsedMilestones : defs.milestones,
+          is_core: isCore,
+          avatar_proxy: `/api/room-avatar/${encodeURIComponent(profile.room_id)}`,
+          default_cover_url: defaultCover,
+          effective_cover_url: profile.cover_url || defaultCover,
+          has_custom_cover: !!profile.cover_url,
+        },
+        memes,
+        clips,
+        gallery,
+        notes,
+      });
+      return true;
+    }
+
+    // 管理员保存结构化模块（每周排班 / 公告请假时间线 / 人设标签卡 / 高光里程碑）
+    const mamod = pathname.match(/^\/api\/admin\/star\/([a-z0-9_-]+)\/modules$/i);
+    if (mamod && req.method === 'POST') {
+      const slug = mamod[1].toLowerCase();
+      if (!canManageStar(admin, slug)) { sendJson(res, 403, { error: '无权编辑该主播模块' }); return true; }
+      const existing = await db.qGet('SELECT schedule_json, notices_json, persona_json, milestones_json FROM star_profiles WHERE slug = ?', slug);
+      if (!existing) { sendJson(res, 404, { error: 'star not found' }); return true; }
+      const body = await readJsonBody(req, 512 * 1024);
+      let nextSched = existing.schedule_json || '';
+      let nextNotices = existing.notices_json || '';
+      let nextPersona = existing.persona_json || '';
+      let nextMiles = existing.milestones_json || '';
+
+      if (Array.isArray(body.schedule)) {
+        const clean = body.schedule.slice(0, 7).map((it, idx) => ({
+          day: safeStr(it && it.day, 12) || ['周一','周二','周三','周四','周五','周六','周日'][idx],
+          time: safeStr(it && it.time, 24) || '休',
+          content: safeStr(it && it.content, 48) || '',
+          off: !!(it && it.off),
+        }));
+        nextSched = JSON.stringify(clean);
+      }
+      if (Array.isArray(body.notices)) {
+        const clean = body.notices.slice(0, 12).map((it) => ({
+          date: safeStr(it && it.date, 16) || '最新',
+          kind: ['活动', '请假', '公告'].includes(String(it && it.kind)) ? String(it.kind) : '公告',
+          text: safeStr(it && it.text, 160),
+          link: safeStr(it && it.link, 120),
+          link_text: safeStr(it && it.link_text, 20),
+        })).filter((x) => x.text);
+        nextNotices = JSON.stringify(clean);
+      }
+      if (Array.isArray(body.persona)) {
+        const clean = body.persona.slice(0, 4).map((it) => ({
+          title: safeStr(it && it.title, 24),
+          desc: safeStr(it && it.desc, 120),
+          quote: safeStr(it && it.quote, 60),
+        })).filter((x) => x.title);
+        nextPersona = JSON.stringify(clean);
+      }
+      if (Array.isArray(body.milestones)) {
+        const clean = body.milestones.slice(0, 12).map((it) => ({
+          year: safeStr(it && it.year, 8) || '2026',
+          date: safeStr(it && it.date, 16),
+          title: safeStr(it && it.title, 36),
+          desc: safeStr(it && it.desc, 140),
+          stamp: safeStr(it && it.stamp, 16) || 'HIGHLIGHT',
+        })).filter((x) => x.title);
+        nextMiles = JSON.stringify(clean);
+      }
+      await db.qRun(`
+        UPDATE star_profiles
+        SET schedule_json = ?, notices_json = ?, persona_json = ?, milestones_json = ?, updated_at = ?
+        WHERE slug = ?
+      `, nextSched, nextNotices, nextPersona, nextMiles, Date.now(), slug);
+      await addAudit(admin, 'update_modules', 'star', slug, Object.keys(body).join(','));
+      invalidateHomeCache();
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // 管理员上传/替换/恢复主播封面照片（覆盖首页卡片与独立站主视觉）
+    const macov = pathname.match(/^\/api\/admin\/star\/([a-z0-9_-]+)\/cover$/i);
+    if (macov && req.method === 'POST') {
+      const slug = macov[1].toLowerCase();
+      if (!canManageStar(admin, slug)) { sendJson(res, 403, { error: '无权修改该主播封面' }); return true; }
+      const profile = await db.qGet('SELECT slug, is_core FROM star_profiles WHERE slug = ?', slug);
+      if (!profile) { sendJson(res, 404, { error: 'star not found' }); return true; }
+      const body = await readJsonBody(req, MAX_JSON_BODY);
+      const defaultCover = Number(profile.is_core) === 1 ? '' : `/stars/${encodeURIComponent(slug)}/cover.jpg`;
+      if (body.reset === true) {
+        await db.qRun('UPDATE star_profiles SET cover_url = ?, updated_at = ? WHERE slug = ?', '', Date.now(), slug);
+        await addAudit(admin, 'reset_cover', 'star', slug, '恢复默认封面');
+        invalidateHomeCache();
+        sendJson(res, 200, { ok: true, cover_url: defaultCover, has_custom_cover: false });
+        return true;
+      }
+      let nextUrl = '';
+      if (body.cover_data) {
+        const up = saveUploadedImage(body.cover_data);
+        if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
+        nextUrl = up.url;
+      } else if (body.cover_url) {
+        nextUrl = safeImageUrl(body.cover_url);
+      }
+      if (!nextUrl) { sendJson(res, 400, { error: '请选择一张有效的图片文件' }); return true; }
+      await db.qRun('UPDATE star_profiles SET cover_url = ?, updated_at = ? WHERE slug = ?', nextUrl, Date.now(), slug);
+      await addAudit(admin, 'update_cover', 'star', slug, nextUrl);
+      invalidateHomeCache();
+      sendJson(res, 200, { ok: true, cover_url: nextUrl, has_custom_cover: true });
+      return true;
+    }
+
+    // 管理员更新主播档案
+    const maprof = pathname.match(/^\/api\/admin\/star\/([a-z0-9_-]+)\/profile$/i);
+    if (maprof && req.method === 'POST') {
+      const slug = maprof[1].toLowerCase();
+      if (!canManageStar(admin, slug)) { sendJson(res, 403, { error: '无权编辑该主播档案' }); return true; }
+      const existing = await db.qGet('SELECT tagline, bio, schedule_text, announcement, tags_json, cover_url FROM star_profiles WHERE slug = ?', slug);
+      const body = await readJsonBody(req, MAX_JSON_BODY);
+      const tagline = body.tagline !== undefined ? safeStr(body.tagline, 120) : (existing ? (existing.tagline || '') : '');
+      const bio = body.bio !== undefined ? safeStr(body.bio, 500) : (existing ? (existing.bio || '') : '');
+      const scheduleText = body.schedule_text !== undefined ? safeStr(body.schedule_text, 120) : (existing ? (existing.schedule_text || '') : '');
+      const announcement = body.announcement !== undefined ? safeStr(body.announcement, 240) : (existing ? (existing.announcement || '') : '');
+      let tagsJson = existing ? (existing.tags_json || '[]') : '[]';
+      if (body.tags !== undefined) {
+        const tagsArr = Array.isArray(body.tags)
+          ? body.tags.map((x) => safeStr(x, 20)).filter(Boolean).slice(0, 6)
+          : String(body.tags || '').split(/[,，\s]+/).map((x) => safeStr(x, 20)).filter(Boolean).slice(0, 6);
+        tagsJson = JSON.stringify(tagsArr);
+      }
+      let coverUrl = existing ? (existing.cover_url || '') : '';
+      if (body.reset_cover === true) {
+        coverUrl = '';
+      } else if (body.cover_data) {
+        const up = saveUploadedImage(body.cover_data);
+        if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
+        coverUrl = up.url;
+      } else if (body.cover_url !== undefined) {
+        coverUrl = safeImageUrl(body.cover_url);
+      }
+      await db.qRun(`
+        UPDATE star_profiles
+        SET tagline = ?, bio = ?, schedule_text = ?, announcement = ?, tags_json = ?, cover_url = ?, updated_at = ?
+        WHERE slug = ?
+      `, tagline, bio, scheduleText, announcement, tagsJson, coverUrl, Date.now(), slug);
+      await addAudit(admin, 'update_profile', 'star', slug, bio.slice(0, 60));
+      invalidateHomeCache();
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // 管理员直发梗 / 切片 / 图片壁纸表情包二创（直接 approved 上架）
+    const macreate = pathname.match(/^\/api\/admin\/star\/([a-z0-9_-]+)\/(memes|clips|gallery)$/i);
+    if (macreate && req.method === 'POST') {
+      const slug = macreate[1].toLowerCase();
+      const kindRoute = macreate[2].toLowerCase();
+      if (!canManageStar(admin, slug)) { sendJson(res, 403, { error: '无权发布该主播内容' }); return true; }
+      const body = await readJsonBody(req, MAX_JSON_BODY);
+      const tsNow = Date.now();
+
+      if (kindRoute === 'memes') {
+        const term = safeStr(body.term, 40);
+        const meaning = safeStr(body.meaning, 260);
+        const category = safeStr(body.category || '弹幕黑话', 20) || '弹幕黑话';
+        const example = safeStr(body.example, 160);
+        if (!term || !meaning) { sendJson(res, 400, { error: '请填写梗名和解释' }); return true; }
+        const info = await db.qRun(`
+          INSERT INTO memes (star_slug, term, meaning, category, example, author_nick, status, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'approved', ?) RETURNING id
+        `, slug, term, meaning, category, example, admin.display_name || admin.username, tsNow);
+        await addAudit(admin, 'create_meme', 'meme', info.lastInsertRowid, `${slug}: ${term}`);
+        invalidateHomeCache();
+        sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid) });
+        return true;
+      }
+
+      if (kindRoute === 'clips') {
+        const title = safeStr(body.title, 80);
+        const clipUrl = safeClipUrl(body.url);
+        const duration = safeStr(body.duration, 16);
+        const tags = safeStr(body.tags, 60);
+        const featured = body.featured ? 1 : 0;
+        if (!title || !clipUrl) { sendJson(res, 400, { error: '请填写切片标题与有效链接' }); return true; }
+        let coverUrl = safeImageUrl(body.cover_url);
+        if (body.cover_data) {
+          const up = saveUploadedImage(body.cover_data);
+          if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
+          coverUrl = up.url;
+        }
+        const platform = safeStr(body.platform, 20) || detectPlatform(clipUrl);
+        const info = await db.qRun(`
+          INSERT INTO clips (star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick, status, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?) RETURNING id
+        `, slug, title, platform, clipUrl, coverUrl, duration, tags, featured, admin.display_name || admin.username, tsNow);
+        await addAudit(admin, 'create_clip', 'clip', info.lastInsertRowid, `${slug}: ${title}`);
+        invalidateHomeCache();
+        sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid) });
+        return true;
+      }
+
+      if (kindRoute === 'gallery') {
+        const kindRaw = safeStr(body.kind, 20);
+        const kind = ['wallpaper', 'sticker', 'fanart'].includes(kindRaw) ? kindRaw : 'wallpaper';
+        const title = safeStr(body.title, 60);
+        const aspectRaw = safeStr(body.aspect, 16);
+        const aspect = ['desktop', 'mobile', 'square'].includes(aspectRaw) ? aspectRaw : (kind === 'sticker' ? 'square' : 'desktop');
+        const tags = safeStr(body.tags, 60);
+        const authorNick = safeStr(body.author_nick || admin.display_name || admin.username, 24);
+        const sourceUrl = safeHttpUrl(body.source_url);
+        if (!title) { sendJson(res, 400, { error: '请填写标题' }); return true; }
+        let imageUrl = safeImageUrl(body.image_url);
+        if (body.image_data) {
+          const up = saveUploadedImage(body.image_data);
+          if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
+          imageUrl = up.url;
+        }
+        if (!imageUrl) { sendJson(res, 400, { error: '请上传图片' }); return true; }
+        const info = await db.qRun(`
+          INSERT INTO gallery_items (star_slug, kind, title, image_url, aspect, tags, author_nick, source_url, status, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?) RETURNING id
+        `, slug, kind, title, imageUrl, aspect, tags, authorNick, sourceUrl, tsNow);
+        await addAudit(admin, 'create_gallery', 'gallery', info.lastInsertRowid, `${slug} [${kind}]: ${title}`);
+        invalidateHomeCache();
+        sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), image_url: imageUrl });
+        return true;
+      }
+    }
+
+    // 修改本人密码
+    if (pathname === '/api/admin/password' && req.method === 'POST') {
+      const body = await readJsonBody(req, 16 * 1024);
+      const oldPw = String(body.old_password || '');
+      const newPw = String(body.new_password || '');
+      if (newPw.length < 6) { sendJson(res, 400, { error: '新密码至少 6 位' }); return true; }
+      const row = await db.qGet('SELECT password_hash FROM admin_users WHERE id = ?', admin.id);
+      if (!row || !(await verifyPassword(oldPw, row.password_hash))) {
+        sendJson(res, 400, { error: '原密码不正确' });
+        return true;
+      }
+      await db.qRun('UPDATE admin_users SET password_hash = ? WHERE id = ?', await hashPassword(newPw), admin.id);
+      await addAudit(admin, 'change_password', 'admin_user', admin.id, '修改个人密码');
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // 总站长专属：社区贡献榜维护（支持非 PR 贡献者、自定义头像及 B站主页等外链跳转）
+    if (pathname === '/api/admin/contributors' && req.method === 'GET') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理贡献榜' }); return true; }
+      const rows = await db.qAll('SELECT * FROM community_contributors ORDER BY sort_order ASC, id ASC');
+      const items = rows.map((r) => ({
+        ...r,
+        id: Number(r.id),
+        sort_order: Number(r.sort_order) || 100,
+        hidden: Number(r.hidden) === 1,
+        detected_label: detectContributorLinkLabel(r.link_url, r.link_label),
+        detected_label_2: detectContributorLinkLabel(r.link_url_2, r.link_label_2),
+      }));
+      sendJson(res, 200, { items });
+      return true;
+    }
+
+    if (pathname === '/api/admin/contributors' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理贡献榜' }); return true; }
+      const body = await readJsonBody(req, MAX_JSON_BODY);
+      const name = safeStr(body.name, 32);
+      if (!name) { sendJson(res, 400, { error: '请填写贡献者显示名称' }); return true; }
+      const rawGh = String(body.github || '').trim().replace(/^@/, '');
+      const github = rawGh ? (/^[a-zA-Z0-9-]{1,39}$/.test(rawGh) ? rawGh : '') : '';
+      if (rawGh && !github) { sendJson(res, 400, { error: 'GitHub 用户名格式不正确' }); return true; }
+      const role = safeStr(body.role || '社区共建者', 40) || '社区共建者';
+      const note = safeStr(body.note, 200);
+      const rawLink = String(body.link_url || '').trim();
+      const linkUrl = rawLink ? normalizeContributorLink(rawLink) : '';
+      if (rawLink && !linkUrl) { sendJson(res, 400, { error: '跳转链接仅支持 http/https 网址（如 https://space.bilibili.com/...）' }); return true; }
+      const linkLabel = safeStr(body.link_label, 20);
+      const rawLink2 = String(body.link_url_2 || '').trim();
+      const linkUrl2 = rawLink2 ? normalizeContributorLink(rawLink2) : '';
+      if (rawLink2 && !linkUrl2) { sendJson(res, 400, { error: '备用链接仅支持 http/https 网址' }); return true; }
+      const linkLabel2 = safeStr(body.link_label_2, 20);
+      let avatarUrl = safeImageUrl(body.avatar_url);
+      if (body.avatar_data) {
+        const up = saveUploadedImage(body.avatar_data);
+        if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
+        avatarUrl = up.url;
+      }
+      const sortRaw = Number(body.sort_order);
+      const sortOrder = Number.isFinite(sortRaw) ? Math.max(-999, Math.min(9999, Math.trunc(sortRaw))) : 100;
+      const hidden = body.hidden ? 1 : 0;
+      const nowMs = Date.now();
+      const info = await db.qRun(`
+        INSERT INTO community_contributors (name, github, role, note, link_url, link_label, link_url_2, link_label_2, avatar_url, sort_order, hidden, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+      `, name, github, role, note, linkUrl, linkLabel, linkUrl2, linkLabel2, avatarUrl, sortOrder, hidden, nowMs, nowMs);
+      await addAudit(admin, 'create_contributor', 'contributor', info.lastInsertRowid, `${name}${linkUrl ? ' -> ' + linkUrl : ''}`);
+      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid) });
+      return true;
+    }
+
+    const mctDel = pathname.match(/^\/api\/admin\/contributors\/(\d+)\/delete$/);
+    if (mctDel && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理贡献榜' }); return true; }
+      const targetId = Number(mctDel[1]);
+      const target = await db.qGet('SELECT id, name FROM community_contributors WHERE id = ?', targetId);
+      if (!target) { sendJson(res, 404, { error: '记录不存在' }); return true; }
+      await db.qRun('DELETE FROM community_contributors WHERE id = ?', targetId);
+      await addAudit(admin, 'delete_contributor', 'contributor', targetId, target.name);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    const mct = pathname.match(/^\/api\/admin\/contributors\/(\d+)$/);
+    if (mct && (req.method === 'POST' || req.method === 'DELETE')) {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理贡献榜' }); return true; }
+      const targetId = Number(mct[1]);
+      const target = await db.qGet('SELECT * FROM community_contributors WHERE id = ?', targetId);
+      if (!target) { sendJson(res, 404, { error: '记录不存在' }); return true; }
+      if (req.method === 'DELETE') {
+        await db.qRun('DELETE FROM community_contributors WHERE id = ?', targetId);
+        await addAudit(admin, 'delete_contributor', 'contributor', targetId, target.name);
+        sendJson(res, 200, { ok: true });
+        return true;
+      }
+      const body = await readJsonBody(req, MAX_JSON_BODY);
+      const name = body.name != null ? safeStr(body.name, 32) : target.name;
+      if (!name) { sendJson(res, 400, { error: '请填写贡献者显示名称' }); return true; }
+      let github = target.github;
+      if (body.github != null) {
+        const rawGh = String(body.github || '').trim().replace(/^@/, '');
+        if (rawGh && !/^[a-zA-Z0-9-]{1,39}$/.test(rawGh)) {
+          sendJson(res, 400, { error: 'GitHub 用户名格式不正确' });
+          return true;
+        }
+        github = rawGh;
+      }
+      const role = body.role != null ? (safeStr(body.role, 40) || '社区共建者') : target.role;
+      const note = body.note != null ? safeStr(body.note, 200) : target.note;
+      let linkUrl = target.link_url;
+      if (body.link_url != null) {
+        const rawLink = String(body.link_url || '').trim();
+        linkUrl = rawLink ? normalizeContributorLink(rawLink) : '';
+        if (rawLink && !linkUrl) {
+          sendJson(res, 400, { error: '跳转链接仅支持 http/https 网址（如 https://space.bilibili.com/...）' });
+          return true;
+        }
+      }
+      const linkLabel = body.link_label != null ? safeStr(body.link_label, 20) : target.link_label;
+      let linkUrl2 = target.link_url_2 || '';
+      if (body.link_url_2 != null) {
+        const rawLink2 = String(body.link_url_2 || '').trim();
+        linkUrl2 = rawLink2 ? normalizeContributorLink(rawLink2) : '';
+        if (rawLink2 && !linkUrl2) {
+          sendJson(res, 400, { error: '备用链接仅支持 http/https 网址' });
+          return true;
+        }
+      }
+      const linkLabel2 = body.link_label_2 != null ? safeStr(body.link_label_2, 20) : (target.link_label_2 || '');
+      let avatarUrl = target.avatar_url;
+      if (body.clear_avatar) {
+        avatarUrl = '';
+      } else if (body.avatar_data) {
+        const up = saveUploadedImage(body.avatar_data);
+        if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
+        avatarUrl = up.url;
+      } else if (body.avatar_url != null) {
+        avatarUrl = safeImageUrl(body.avatar_url);
+      }
+      const sortOrder = body.sort_order != null && Number.isFinite(Number(body.sort_order))
+        ? Math.max(-999, Math.min(9999, Math.trunc(Number(body.sort_order))))
+        : Number(target.sort_order);
+      const hidden = typeof body.hidden === 'boolean' ? (body.hidden ? 1 : 0) : Number(target.hidden);
+      await db.qRun(`
+        UPDATE community_contributors
+        SET name = ?, github = ?, role = ?, note = ?, link_url = ?, link_label = ?, link_url_2 = ?, link_label_2 = ?, avatar_url = ?, sort_order = ?, hidden = ?, updated_at = ?
+        WHERE id = ?
+      `, name, github, role, note, linkUrl, linkLabel, linkUrl2, linkLabel2, avatarUrl, sortOrder, hidden, Date.now(), targetId);
+      await addAudit(admin, 'update_contributor', 'contributor', targetId, `${name}${hidden ? ' [隐藏]' : ''}`);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // 总站长专属：多水友管理员账号管理
+    if (pathname === '/api/admin/users' && req.method === 'GET') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理账号' }); return true; }
+      const users = (await db.qAll('SELECT id, username, display_name, role, allowed_stars, disabled, created_at, last_login_at FROM admin_users ORDER BY id ASC'))
+        .map((u) => ({ ...u, allowed_stars: safeJsonParse(u.allowed_stars, []), disabled: Number(u.disabled) === 1 }));
+      sendJson(res, 200, { users });
+      return true;
+    }
+
+    if (pathname === '/api/admin/users' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可创建管理员账号' }); return true; }
+      const body = await readJsonBody(req, 16 * 1024);
+      const username = safeStr(body.username, 32).replace(/[^a-zA-Z0-9_-]/g, '');
+      const displayName = safeStr(body.display_name || username, 32);
+      const password = String(body.password || '');
+      const role = body.role === 'super_admin' ? 'super_admin' : 'editor';
+      const allowed = Array.isArray(body.allowed_stars)
+        ? body.allowed_stars.filter((s) => s === '*' || STAR_BY_SLUG.has(String(s)))
+        : [];
+      if (!username || username.length < 3) { sendJson(res, 400, { error: '用户名至少 3 位英文或数字' }); return true; }
+      if (password.length < 6) { sendJson(res, 400, { error: '初始密码至少 6 位' }); return true; }
+      try {
+        const info = await db.qRun(`
+          INSERT INTO admin_users (username, display_name, password_hash, role, allowed_stars, disabled, created_at)
+          VALUES (?, ?, ?, ?, ?, 0, ?) RETURNING id
+        `, username, displayName, await hashPassword(password), role, JSON.stringify(role === 'super_admin' ? ['*'] : allowed), Date.now());
+        await addAudit(admin, 'create_admin', 'admin_user', info.lastInsertRowid, `${username} (${role})`);
+        sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid) });
+      } catch (e) {
+        sendJson(res, 409, { error: '该用户名已存在' });
+      }
+      return true;
+    }
+
+    const mau = pathname.match(/^\/api\/admin\/users\/(\d+)$/);
+    if (mau && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可编辑账号' }); return true; }
+      const targetId = Number(mau[1]);
+      const target = await db.qGet('SELECT * FROM admin_users WHERE id = ?', targetId);
+      if (!target) { sendJson(res, 404, { error: '账号不存在' }); return true; }
+      const body = await readJsonBody(req, 16 * 1024);
+      if (body.display_name != null) {
+        await db.qRun('UPDATE admin_users SET display_name = ? WHERE id = ?', safeStr(body.display_name, 32) || target.username, targetId);
+      }
+      if (Array.isArray(body.allowed_stars) && target.role !== 'super_admin') {
+        const allowed = body.allowed_stars.filter((s) => s === '*' || STAR_BY_SLUG.has(String(s)));
+        await db.qRun('UPDATE admin_users SET allowed_stars = ? WHERE id = ?', JSON.stringify(allowed), targetId);
+      }
+      if (typeof body.disabled === 'boolean' && targetId !== admin.id) {
+        await db.qRun('UPDATE admin_users SET disabled = ? WHERE id = ?', body.disabled ? 1 : 0, targetId);
+        if (body.disabled) await db.qRun('DELETE FROM admin_sessions WHERE admin_id = ?', targetId);
+      }
+      if (body.reset_password && String(body.reset_password).length >= 6) {
+        await db.qRun('UPDATE admin_users SET password_hash = ? WHERE id = ?', await hashPassword(String(body.reset_password)), targetId);
+        await db.qRun('DELETE FROM admin_sessions WHERE admin_id = ?', targetId);
+      }
+      await addAudit(admin, 'update_admin', 'admin_user', targetId, target.username);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // 管理员手动触发 B站切片同步
+    if (pathname === '/api/admin/bili/sync' && req.method === 'POST') {
+      const body = await readJsonBody(req, 16 * 1024).catch(() => ({}));
+      const targetSlug = safeStr(body.star_slug, 32).toLowerCase();
+      if (targetSlug && !canManageStar(admin, targetSlug)) {
+        sendJson(res, 403, { error: '无权同步该主播切片' });
+        return true;
+      }
+      const result = await syncBiliClips(targetSlug, 'manual');
+      if (result.ok) {
+        await addAudit(admin, 'sync_bili', 'clips', targetSlug || 'all', `added=${result.added} updated=${result.updated}`);
+      }
+      sendJson(res, result.ok ? 200 : 500, result);
+      return true;
+    }
+
+    if (pathname === '/api/admin/logs' && req.method === 'GET') {
+      const rows = admin.role === 'super_admin'
+        ? await db.qAll('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 60')
+        : await db.qAll('SELECT * FROM audit_logs WHERE admin_id = ? ORDER BY id DESC LIMIT 40', admin.id);
+      sendJson(res, 200, { logs: rows });
+      return true;
+    }
+
+    sendJson(res, 404, { error: 'not found' });
+    return true;
+    } catch (e) {
+      if (e && e.code === 'SCRYPT_BUSY') {
+        sendJson(res, 429, { error: '系统认证繁忙，请稍后再试' });
+        return true;
+      }
+      throw e;
+    }
+  }
+
+  function close() {
+    clearTimeout(biliBootTimer);
+    clearInterval(biliSyncTimer);
+    clearInterval(orphanCleanTimer);
+    clearInterval(memberCleanTimer);
+  }
+
+  return {
+    handleRequest,
+    close,
+    syncBiliClips,
+    recordSiteVisit,
+    getAdminFromReq,
+    getMemberFromReq,
+    getRevenuePolicy,
+    getMemberPrivacyMap,
+    getReplayHmacSecret,
+    invalidatePrivacyState,
+  };
+}

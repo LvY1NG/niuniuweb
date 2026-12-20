@@ -1,0 +1,17 @@
+{
+  "cover": "assets/hero-summer.jpg",
+  "cover_position": "50% 22%",
+  "accent_color": "#3B82B6",
+  "builders": [
+    {
+      "name": "cloudy-ll",
+      "github": "cloudy-ll",
+      "note": "一日四景首页与四形态可拖拽桌宠"
+    },
+    {
+      "name": "我生活费都在这了",
+      "github": "cost-of-living21",
+      "note": "一日四景电影感首屏、手账风内页与桌宠图鉴彩蛋"
+    }
+  ]
+}
