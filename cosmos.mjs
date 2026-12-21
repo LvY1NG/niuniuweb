@@ -577,6 +577,10 @@ function detectPlatform(urlStr) {
   return 'other';
 }
 
+// 分站预览与正式接口共用账号校验和密码处理，预览数据单独保存。
+export { normalizeMemberUsername, validateMemberPassword, hashPassword, verifyPassword,
+  parseCookies, buildCookie, verifySameOriginPost, readJsonBody };
+
 export async function createCosmosService({ db, dataDir, log, getLiveOverviewToday, getLivePulse, getUserChatCountInRoom, checkRateLimit, getClientIp, onHiddenUidsChange, onPrivacyStateChange }) {
   const notifyPrivacyChange = (opts = {}) => {
     if (typeof onPrivacyStateChange === 'function') {

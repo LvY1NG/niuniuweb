@@ -38,8 +38,9 @@ html[data-preview-motion] .start88:hover span{transform:scale(1.07)}
 html[data-preview-motion] body header nav.orbit91 a[data-route]:hover .tab-ico{translate:0 -2px;rotate:-7deg}
 @media(max-width:860px){#companion.mini .pet-keys{align-items:center}}
 
-[data-scene=night] #companion:not(.carried) .pet-art{filter:none}
-[data-scene=night] #companion:not(.carried) .pet-actor{filter:drop-shadow(0 1px 4px #ffdaad55)}
+/* 先裁出当前姿势，再由外层按人物轮廓投影，避免拖动时光晕被精灵图的矩形边界截断。 */
+#companion.carried .pet-art,[data-scene=night] #companion .pet-art{filter:none}
+[data-scene=night] #companion .pet-actor{filter:drop-shadow(0 1px 4px #ffdaad55)}
 #bbView :is(.g-page,.c-page,.letters90) .m-h2{line-height:1.25;letter-spacing:.065em}
 @media(max-width:860px){html body header nav.orbit91 a[data-route]{min-width:0}}
 

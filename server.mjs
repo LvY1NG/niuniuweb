@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createDbPool, initPgSchema } from './db.mjs';
 import { computeExpRevenueMap, extractTopKeywords, getExpFullStartMs, VERIFICATION_CHAT_SQL_REGEX, isVerificationChat } from './rollup.mjs';
 import { createCosmosService } from './cosmos.mjs';
+import { createGuideHandler, postgresGuides } from './liaoliao-guides.mjs';
 import {
   aggregateConsumers,
   aggregateConsumerDetail,
@@ -3637,12 +3638,22 @@ function sendJson(res, status, body, extraHeaders = null) {
   res.end(payload);
 }
 
+const handleGuides = createGuideHandler(await postgresGuides(db), cosmos);
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     let pathname = url.pathname;
     if (pathname === '/api/v1' || pathname.startsWith('/api/v1/')) {
       pathname = '/api' + pathname.slice('/api/v1'.length);
+    }
+
+    if (pathname === '/api/liaoliao/guides') {
+      if (req.method === 'POST' && !checkRateLimit(getClientIp(req), 'liaoliao_guides', 60, 60000)) {
+        sendJson(res, 429, { error: '操作太频繁，请稍等一分钟再试' });
+        return;
+      }
+      await handleGuides(req, res, sendJson);
+      return;
     }
 
     // 管理员专属接口：迁移自旧 /api/lottery/discover（须在 cosmos.handleRequest 之前拦截）
@@ -3739,6 +3750,16 @@ const server = http.createServer(async (req, res) => {
         sendHtmlPage(req, res, path.join('stars', slug, 'index.html'), {
           __V_CSS__: `stars/${slug}/style.css`,
           __V_JS__: `stars/${slug}/app.js`,
+          ...(slug === 'liaoliao' && {
+            __V_MEMBER_UI_JS__: 'member-ui.js',
+            __V_GUIDES_CSS__: 'stars/liaoliao/guides.css',
+            __V_GAMES_CSS__: 'stars/liaoliao/games.css',
+            __V_GUIDES_JS__: 'stars/liaoliao/guides.js',
+            __V_PARK_SCENE_JS__: 'stars/liaoliao/park-scene.js',
+            __V_GAMES_JS__: 'stars/liaoliao/games.js',
+            __V_CURSOR_CSS__: 'stars/liaoliao/cursor.css',
+            __V_CURSOR_JS__: 'stars/liaoliao/cursor.js',
+          }),
           __V_STAR_MOD_JS__: 'star-modules.js',
           __V_STAR_MOD_CSS__: 'star-modules.css',
           __V_LOGO__: 'logo.png',

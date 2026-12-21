@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends tzdata && rm -r
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY collector.mjs server.mjs cosmos.mjs db.mjs jce.mjs migrate.mjs migrate-pg.mjs rollup.mjs spending.mjs config*.json lottery_catalog.json ./
+COPY liaoliao-guides.mjs ./
 COPY public ./public
 COPY stars ./stars
 # 构建期自检：node:sqlite + FTS5 trigram 可用 + 时区生效

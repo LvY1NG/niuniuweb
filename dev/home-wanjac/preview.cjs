@@ -1,5 +1,9 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
-const port=39496,base=__dirname,file=path.join(base,'wall.local.json'),star='/api/cosmos/star/liaoliao',origin='http://127.0.0.1:'+port;
+const port=require.main===module?39496:Number(process.env.PORT)||3000,base=__dirname,file=path.join(base,'wall.local.json'),star='/api/cosmos/star/liaoliao',origin='http://127.0.0.1:'+port;
+const preview=require.main===module && Promise.all([import('../guide-preview.mjs'),import('../liaoliao-preview.mjs')])
+  .then(([{guidePreview,previewMemberHtml},{renderPreview,subscribe}])=>({
+    handle:guidePreview(path.resolve(base,'../../data/liaoliao-preview'),port),previewMemberHtml,renderPreview,subscribe
+  }));
 const state=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{items:[],likes:{}};
 const mime={'.mp4':'video/mp4','.mp3':'audio/mpeg','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.html':'text/html; charset=utf-8','.woff2':'font/woff2','.jpg':'image/jpeg','.png':'image/png','.svg':'image/svg+xml','.webp':'image/webp'};
 const profile=()=>JSON.parse(fs.readFileSync(path.join(base,'profile.json'),'utf8'));
@@ -13,20 +17,25 @@ function data(){
  return d
 }
 function persist(){fs.writeFileSync(file+'.tmp',JSON.stringify(state));fs.renameSync(file+'.tmp',file)}
-http.createServer(async(q,r)=>{
+async function serveWanjac(q,r){
  const json=(code,obj)=>{r.writeHead(code,{'Content-Type':'application/json; charset=utf-8'});r.end(JSON.stringify(obj))};
  r.setHeader('Cache-Control','no-store');r.setHeader('Referrer-Policy','no-referrer');r.setHeader('X-Robots-Tag','noindex');r.setHeader('X-Content-Type-Options','nosniff');
  try{
- if(q.headers.host!=='127.0.0.1:'+port)return json(403,{});
+ if(!['127.0.0.1:'+port,'localhost:'+port].includes(q.headers.host))return json(403,{});
  const p=new URL(q.url,origin).pathname;
+ if(p==='/__liaoliao_events'&&q.method==='GET')return (await preview).subscribe(r);
+ if(p.startsWith('/api/member/')||p==='/api/liaoliao/guides'||p.startsWith('/api/liaoliao/guides/')){
+   return await (await preview).handle(q,r,p);
+ }
  if(q.method==='POST'){
- if(q.headers.origin!==origin)return json(403,{});
+ if(q.headers.origin!=='http://'+q.headers.host)return json(403,{});
  const like=p.match(/^\/api\/cosmos\/wall\/(\d+)\/like$/);
  if(like){let note=data().notes.find(x=>String(x.id)===like[1]);if(!note)return json(404,{});state.likes[note.id]=(state.likes[note.id]||0)+1;persist();return json(200,{ok:true,likes:note.likes+1})}
  if(/^\/api\/cosmos\/gallery\/\d+\/download$/.test(p))return json(200,{ok:true});
  if(!/^\/api\/cosmos\/submit\/(wall|gallery|meme|clip)$/.test(p))return json(404,{});
  let chunks=[],size=0;for await(const buf of q){size+=buf.length;if(size>14000000)return json(413,{error:'图片太大'});chunks.push(buf)}
  const b=JSON.parse(Buffer.concat(chunks).toString()),type=p.split('/').pop(),id=Date.now(),created_at=id;
+ if(b.star_slug && b.star_slug!=='liaoliao')return json(403,{});
  const t=k=>String(b[k]||'').trim().slice(0,1500),nick=t('nick')||t('author_nick')||'知了';
  const photo=x=>/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(x)?x:'';
  let item={id,created_at,member_verified:0,author_nick:nick,title:t('title')},group;
@@ -40,6 +49,16 @@ http.createServer(async(q,r)=>{
  if(!['GET','HEAD'].includes(q.method))return json(405,{});
  if(p===star){await Promise.race([refresh(),new Promise(resolve=>setTimeout(resolve,900))]);return json(200,data())}
  const f=['/','/star/liaoliao','/star/liaoliao/'].includes(p)?'/stars/liaoliao/index.html':p;
+ if(f==='/assets/member-ui.js'){
+   r.writeHead(200,{'Content-Type':mime['.js']});
+   return r.end(fs.readFileSync(path.resolve(base,'../../public/assets/member-ui.js')));
+ }
+ if(f==='/stars/liaoliao/index.html'){
+   const html=fs.readFileSync(path.resolve(base,'../../stars/liaoliao/index.html'),'utf8');
+   r.writeHead(200,{'Content-Type':mime['.html'],'X-Liaoliao-Preview':'snapshot'});
+   const {previewMemberHtml,renderPreview}=await preview;
+   return r.end(previewMemberHtml(renderPreview(html)));
+ }
  if(!f.startsWith('/stars/liaoliao/'))return json(404,{});
  const site=path.resolve(base,'../../stars/liaoliao');
  let name=path.resolve(site,f.slice('/stars/liaoliao/'.length)),ext=path.extname(name);if(!mime[ext]||!name.startsWith(site+path.sep)||!fs.existsSync(name)||!fs.statSync(name).isFile())return json(404,{});
@@ -57,4 +76,6 @@ http.createServer(async(q,r)=>{
  if(q.method==='HEAD'||!size)return r.end();
  fs.createReadStream(name,{start,end}).on('error',()=>r.destroy()).pipe(r)
  }catch{if(!r.headersSent)json(400,{error:'请求未完成'});else r.end()}
-}).listen(port,'127.0.0.1',()=>console.log(origin+'/star/liaoliao'));
+}
+module.exports=serveWanjac;
+if(require.main===module)http.createServer(serveWanjac).listen(port,'127.0.0.1',()=>console.log(origin+'/star/liaoliao?motion=full#/home'));

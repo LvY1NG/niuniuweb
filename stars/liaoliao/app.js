@@ -33,7 +33,7 @@
     if (h === 'submit') ui.submitKind = new URLSearchParams(parts[1]).get('kind') || '';
     if (h === 'memes') return 'archive';
     if (h === 'stickers') return 'clips';
-    return ['home', 'archive', 'clips', 'gallery', 'wall', 'submit'].indexOf(h) >= 0 ? h : 'home';
+    return ['home', 'archive', 'clips', 'gallery', 'wall', 'guides', 'games', 'submit'].indexOf(h) >= 0 ? h : 'home';
   }
   function syncNav() {
     document.querySelectorAll('[data-route]').forEach(function (a) {
@@ -46,6 +46,22 @@
   }
 
   const home = document.getElementById('home');
+
+  const guidePanel = document.getElementById('guides');
+  const guides = window.LiaoliaoGuides?.({ esc, toast });
+  if (!guides) guidePanel.textContent = '小课堂未加载，请刷新页面重试。';
+  // 复用总站水友入口。小课堂服务暂不可用时，仍可登录和管理账号。
+  const members = window.NNMemberUI;
+  if (members) {
+    members.init({ mount:'#memberNavSlot' });
+    // 用户可能在另一标签页登录或退出，也可能从浏览器的页面缓存返回。
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) members.refresh();
+    });
+    window.addEventListener('pageshow', e => { if (e.persisted) members.refresh(); });
+  } else {
+    document.getElementById('memberNavSlot').textContent = '账号加载失败';
+  }
 
   const modules = window.NiuniuStarModules;
   const pages = {
@@ -63,6 +79,7 @@
     home.hidden = state.route !== 'home';
 
     document.body.classList.toggle('inside', home.hidden);
+    if (state.route === 'guides' || state.route === 'games') return;
     if (state.data) {
       const html = pages[state.route](state.data, ui);
       // 首页每分钟刷新一次数据，内容没变就不重画，避免闪动
@@ -121,17 +138,47 @@
     openLightbox: openWork,
     toast: message => { toast(message); BangbangWall.settle(); }
   });
+  // 小课堂单独取数。首页的异步加载和定时刷新都不应重置搜索或编辑器。
+  const gamePanel = document.getElementById('games');
+  function syncPanels() {
+    const inGuides = state.route === 'guides', inGames = state.route === 'games';
+    if ((inGuides || inGames) && !view.hidden) {
+      // 移除上一栏的播放器，让名场面等模块按原有机制停止播放。
+      view.replaceChildren();
+      view.shown = null;
+    }
+    view.hidden = inGuides || inGames;
+    if (inGuides || !guidePanel.hidden) {
+      guidePanel.hidden = !inGuides;
+      guides?.navigate(inGuides);
+    }
+    if (!inGames && gamePanel.hidden) return;
+    if (inGames && !gamePanel.hidden) return window.LiaoliaoGames?.navigate();
+    gamePanel.hidden = !inGames;
+    const games = window.LiaoliaoGames;
+    if (!inGames) {
+      games?.destroy();
+      gamePanel.replaceChildren();
+    } else if (games) {
+      gamePanel.innerHTML = games.renderPage();
+      games.mount(gamePanel, { toast, data:state.data });
+    } else {
+      gamePanel.textContent = '游乐园未加载，请刷新页面重试。';
+    }
+  }
   window.addEventListener('hashchange', () => {
     const from=state.route,to=parseRoute();
     window.turn92(from,to,()=>{
       if(parseRoute()!==to)return;
       state.route=to;
+      syncPanels();
       render();
       if(to==='home')load();
     });
   });
   BangbangWorks.watch(render);
   state.route = parseRoute();
+  syncPanels();
   load();
   // 首页每分钟刷新；别的页面三分钟看一次开播了没，不重画
   let ticks = 0;

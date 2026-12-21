@@ -4,23 +4,29 @@
  *
  * 用法：
  *   node dev-preview.mjs
- *   npm run preview:liaoliao  # 了了分站优先使用已有的本地数据快照
+ *   npm run preview:liaoliao  # 浮光版资料、互动和媒体使用分支自带的预览服务
  *   PORT=3000 API_ORIGIN=https://nncm.top node dev-preview.mjs
  *
  * 效果：
  *   - 本地所有 stars/<slug>/ 与 public/ 的修改实时生效（无缓存，改完直接刷新浏览器即可）
- *   - /api/* 与 /uploads/* 自动反向代理到线上只读接口（默认 https://nncm.top），立享真实数据、B站切片与写真图库
+ *   - 了了攻略和模拟账号只读写本机，其他 /api/* 与 /uploads/* 代理到线上只读接口
  */
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dataMode, renderPreview, serveSnapshot, subscribe } from './dev/liaoliao-preview.mjs';
+import { dataMode as fallbackMode, renderPreview, serveSnapshot, subscribe } from './dev/liaoliao-preview.mjs';
+import { guidePreview, previewMemberHtml } from './dev/guide-preview.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const STARS_DIR = path.join(__dirname, 'stars');
 const PORT = Number(process.env.PORT) || 3000;
+const previewGuides = guidePreview(path.join(__dirname, 'data', 'liaoliao-preview'), PORT);
+// 复用群友交接版本的内容、模拟投稿与音视频分段读取，避免误用四季来信的快照。
+const serveWanjac = process.argv.includes('--liaoliao')
+  ? (await import('./dev/home-wanjac/preview.cjs')).default : null;
+const dataMode = serveWanjac ? 'snapshot' : fallbackMode;
 const API_ORIGIN = String(process.env.API_ORIGIN || 'https://nncm.top').replace(/\/+$/, '');
 
 const MIME = {
@@ -41,6 +47,8 @@ const MIME = {
   '.gif': 'image/gif',
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4',
 };
 
 function safeJoin(base, rel) {
@@ -64,7 +72,8 @@ function sendLocalFile(res, filePath, replaceTokens = false) {
     const html = isLiaoliao ? renderPreview(source) : source.replace(/__V_[A-Z0-9_]+__/g, v);
     if (isLiaoliao) res.setHeader('X-Liaoliao-Preview', dataMode);
     res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' });
-    res.end(html);
+    // 本机主站、数据页和分站共用模拟会话，避免在预览中误输正式凭据。
+    res.end(previewMemberHtml(html));
     return;
   }
   res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-store' });
@@ -103,6 +112,16 @@ const server = http.createServer(async (req, res) => {
   const u = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
   const p = u.pathname;
 
+  if (p === '/api/liaoliao/guides' || p.startsWith('/api/liaoliao/guides/') || p.startsWith('/api/member/')) {
+    await previewGuides(req, res, p);
+    return;
+  }
+  if (serveWanjac && (p === '/api/cosmos/star/liaoliao' ||
+      p.startsWith('/stars/liaoliao/media/') ||
+      (req.method === 'POST' && /^\/api\/cosmos\/(?:wall|gallery|submit)\//.test(p)))) {
+    await serveWanjac(req, res);
+    return;
+  }
   if (p === '/__liaoliao_events' && req.method === 'GET') {
     subscribe(res);
     return;
@@ -167,6 +186,7 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n🐄 牛牛宇宙本地预览已启动：http://127.0.0.1:${PORT}/`);
   console.log(`   上游实时数据代理：${API_ORIGIN}`);
   console.log(`\n✨ 8 座主播独立站直达预览：`);
+  if (serveWanjac) console.log('   浮光版完整预览 http://127.0.0.1:' + PORT + '/star/liaoliao?motion=full#/home');
   for (const s of slugs) {
     console.log(`   - http://127.0.0.1:${PORT}/star/${s}   (编辑 stars/${s}/)`);
   }
