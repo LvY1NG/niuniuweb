@@ -1067,3 +1067,293 @@
   #games .park-lobby *,#games .park-lobby *::before,#games .park-lobby *::after { animation:none; transition:none }
   #games .fair-runner { animation:fair-gallop 6s linear var(--phase) infinite paused }
 }
+
+
+/* ============================================================
+   知了游乐园 Round 2 升级样式：
+   7 座舱摩天轮微调、24色豆仓与自由画板尺码、12兔图鉴、
+   多形状几何靶标、多选题徽标、草莓接接乐与胶片翻翻乐
+   ============================================================ */
+
+/* 7 座舱均匀排布不拥挤 */
+.park-wheel-7 .park-cabin {
+  width: 22.5%;
+  font-size: clamp(12px, 1.08vw, 15.5px);
+}
+.park-wheel-7 .park-cabin svg {
+  width: 54%;
+}
+@media (max-width: 860px) {
+  .park-wheel-7 .park-cabin {
+    width: 24.5%;
+    font-size: clamp(10.5px, 2.8vw, 13.5px);
+  }
+  .park-wheel-7 .park-cabin svg {
+    width: 56%;
+  }
+}
+
+/* 拼豆 24 色豆仓 + 空白板尺码条 */
+.lg-board-sizes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.lg-size-chip {
+  border: 1px solid var(--line);
+  background: var(--wash);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.lg-size-chip:hover,
+.lg-size-chip.active {
+  background: var(--accent);
+  color: #fffefa;
+  border-color: var(--accent);
+}
+
+.lg-palette-24 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.lg-palette-24 .lg-swatch {
+  padding: 4px 2px;
+  font-size: 10px;
+}
+
+.lg-palette-24 .lg-bead-dot {
+  width: 20px;
+  height: 20px;
+}
+
+/* 12 兔图鉴网格 */
+.lg-dex-12 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+@media (max-width: 900px) {
+  .lg-dex-12 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .lg-dex-12 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .lg-palette-24 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* CS2 多形状几何靶标 */
+.lg-shape-target {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0;
+  filter: drop-shadow(0 6px 12px rgba(45, 28, 22, 0.2));
+}
+
+.lg-shape-target.gold {
+  filter: drop-shadow(0 0 10px rgba(212, 154, 58, 0.55));
+}
+
+.lg-shape-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.lg-shape-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.05;
+  pointer-events: none;
+}
+
+.lg-shape-inner b {
+  font-size: 21px;
+  font-weight: 400;
+}
+
+.lg-shape-inner small {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: var(--ink);
+  margin-top: 1px;
+}
+
+/* 多选题样式 */
+.lg-multi-badge {
+  display: inline-block;
+  font-size: 12px;
+  font-family: sans-serif;
+  background: var(--accent);
+  color: #fffefa;
+  padding: 2px 8px;
+  border-radius: 999px;
+  vertical-align: 2px;
+}
+
+.lg-quiz-opt.selected {
+  border-color: var(--accent);
+  background: var(--sm-accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.lg-opt-mark {
+  display: inline-block;
+  min-width: 22px;
+  font-weight: 700;
+}
+
+/* 6. 草莓晴天接接乐 */
+.lg-berry-wrap {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #e6f3fb;
+}
+
+.lg-berry-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 760 / 400;
+  touch-action: none;
+  cursor: ew-resize !important;
+}
+
+/* 7. 白月光胶片翻翻乐 */
+.lg-mem-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.lg-mem-card {
+  position: relative;
+  aspect-ratio: 3 / 3.4;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  perspective: 700px;
+}
+
+.lg-mem-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  backface-visibility: hidden;
+  transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.lg-mem-back {
+  background: linear-gradient(145deg, var(--wash), color-mix(in srgb, var(--tint) 55%, white));
+  border: 1.5px solid var(--line);
+  box-shadow: 0 4px 12px rgba(72, 46, 40, 0.08);
+}
+
+.lg-mem-back i {
+  font: 700 10px/1 Georgia, serif;
+  letter-spacing: 0.16em;
+  color: var(--muted);
+}
+
+.lg-mem-back b {
+  font-size: 28px;
+}
+
+.lg-mem-front {
+  background: #fffefa;
+  border: 2px solid var(--accent);
+  transform: rotateY(180deg);
+  padding: 6px;
+}
+
+.lg-mem-card.flipped .lg-mem-back {
+  transform: rotateY(180deg);
+}
+
+.lg-mem-card.flipped .lg-mem-front {
+  transform: rotateY(0deg);
+}
+
+.lg-mem-card.matched .lg-mem-front {
+  border-color: #14734b;
+  background: #f4fcf7;
+}
+
+.lg-mem-emoji {
+  font-size: clamp(28px, 4.5vw, 40px);
+  line-height: 1.1;
+}
+
+.lg-mem-front img {
+  width: 100%;
+  height: 76%;
+  object-fit: cover;
+  border-radius: 7px;
+  display: block;
+}
+
+.lg-mem-front small {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.lg-mem-banner {
+  margin-top: 16px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: var(--sm-accent-soft);
+  border: 1px dashed var(--accent);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+
+@media (max-width: 560px) {
+  .lg-mem-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .lg-mem-grid.cols-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+}
