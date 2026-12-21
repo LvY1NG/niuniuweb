@@ -898,7 +898,9 @@
     function loadImageAsBeads(src, title) {
       const targetSize = Number(root.querySelector('#lgBeadGridSel').value) || 20;
       const img = new Image();
-      img.crossOrigin = 'anonymous';
+      if (location.protocol !== 'file:' && !String(src).startsWith('data:')) {
+        img.crossOrigin = 'anonymous';
+      }
       img.onload = () => {
         const off = document.createElement('canvas');
         off.width = targetSize;
@@ -909,7 +911,9 @@
         let data;
         try { data = octx.getImageData(0, 0, targetSize, targetSize).data; }
         catch {
-          ctx.toast('该图片因跨域策略无法采样，可点「上传了了照片转图纸」选择本地图片');
+          ctx.toast(location.protocol === 'file:'
+            ? '双击 file:// 打开受浏览器像素安全限制，请用 http 本地服务打开，或点下方「上传了了照片转图纸」直接选图'
+            : '该图片因跨域策略无法采样，可点「上传了了照片转图纸」选择本地图片');
           return;
         }
         size = targetSize;
