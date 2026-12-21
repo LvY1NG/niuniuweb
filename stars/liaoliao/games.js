@@ -1,4 +1,4 @@
-/* 知了游乐园 · 7款互动小游戏（拼豆工坊Pro、12兔抽签图鉴、哄了了早睡、CS2几何靶场、老i了单多选测试、草莓晴天接接乐、白月光胶片翻翻乐） */
+/* 知了游乐园 · 6款互动小游戏（12兔抽签图鉴、哄了了早睡、CS2几何靶场、老i了单多选测试、草莓晴天接接乐、白月光胶片翻翻乐） */
 (() => {
   'use strict';
 
@@ -13,9 +13,7 @@
   const STORE_MEM_BEST = 'liaoliao.games.memBest.v1';
   const STORE_SFX = 'liaoliao.games.sfx.v1';
 
-  // 保留前 6 枚核心勋章 ID 与湖畔星灯/烟花秀完全兼容，追加 2 枚新游戏勋章
   const MEDAL_DEFS = [
-    { id: 'beads', icon: '🧩', label: '拼豆匠人' },
     { id: 'dex4', icon: '🐇', label: '兔签小收藏' },
     { id: 'dex8', icon: '👑', label: '萌兔图鉴王' },
     { id: 'sleep', icon: '🛏️', label: '护肝哄睡师' },
@@ -24,6 +22,7 @@
     { id: 'berry', icon: '🍓', label: '草莓捕手' },
     { id: 'memory', icon: '🎞️', label: '胶片记忆家' }
   ];
+  const medalIds = MEDAL_DEFS.map(m => m.id);
 
   // -------------------- 零依赖 Web Audio 轻量音效 --------------------
   let sfxCtx = null;
@@ -55,7 +54,6 @@
 
   const SFX = {
     pop: (n = 0) => tone(520 + (n % 10) * 28, 0.08, 'triangle', 0.14),
-    erase: () => tone(310, 0.07, 'sine', 0.11),
     flip: () => tone(620, 0.06, 'sine', 0.11),
     blink: () => { tone(880, 0.07, 'sine', 0.14); tone(1320, 0.11, 'triangle', 0.13, 0.04); },
     good: () => { tone(784, 0.08, 'triangle', 0.15); tone(1046.5, 0.12, 'sine', 0.14, 0.05); },
@@ -89,6 +87,15 @@
 
   function registerCleanup(fn) { cleanups.push(fn); }
 
+  // 手机底栏包含安全区，桌面导航则在页头内。
+  function gameViewport() {
+    const header = document.querySelector('header');
+    const nav = header.querySelector('nav');
+    const bottom = getComputedStyle(nav).position === 'fixed'
+      ? nav.getBoundingClientRect().top : window.innerHeight;
+    return { top: header.getBoundingClientRect().bottom + 8, bottom: bottom - 8 };
+  }
+
   function unlockMedal(id) {
     const unlocked = new Set(readJson(STORE_MEDALS, []));
     if (unlocked.has(id)) return;
@@ -106,7 +113,9 @@
     const listEl = activeRoot.querySelector('#lgMedalsList');
     const titleEl = activeRoot.querySelector('#lgMedalsCount');
     if (!listEl) return;
-    const unlocked = new Set(readJson(STORE_MEDALS, []));
+    // 仅统计当前可获得的勋章，保留旧版存档中的其他记录。
+    const saved = new Set(readJson(STORE_MEDALS, []));
+    const unlocked = new Set(medalIds.filter(id => saved.has(id)));
     scenery?.light(unlocked);
     if (titleEl) titleEl.textContent = `${unlocked.size} / ${MEDAL_DEFS.length}`;
     listEl.innerHTML = MEDAL_DEFS.map((m) => `
@@ -116,213 +125,11 @@
     `).join('');
   }
 
-  // ==================== 拼豆工坊 Pro 2.0：24色柔和高级色盘 + 7套细腻图纸 ====================
-  // 键位 0-9, a-n 对应 24 色
-  const BEAD_KEYS = '0123456789abcdefghijklmn';
-  const BEAD_PALETTE = [
-    { id: 'B01', name: '曜石黑', hex: '#202629' },
-    { id: 'B02', name: '冷墨灰', hex: '#4A585D' },
-    { id: 'B03', name: '松针绿', hex: '#2D5A4C' },
-    { id: 'B04', name: '雾松绿', hex: '#5F8D7E' },
-    { id: 'B05', name: '浅雾绿', hex: '#A7C4BA' },
-    { id: 'B06', name: '云雾灰', hex: '#DCE5E2' },
-    { id: 'B07', name: '纯奶白', hex: '#FAFBF9' },
-    { id: 'B08', name: '象牙肤', hex: '#F9E1D0' },
-    { id: 'B09', name: '樱花粉', hex: '#F6B7C6' },
-    { id: 'B10', name: '草莓红', hex: '#D84A5E' },
-    { id: 'B11', name: '晴天浅蓝', hex: '#94C5DF' },
-    { id: 'B12', name: '胶片蔚蓝', hex: '#4B82AD' },
-    { id: 'B13', name: '秋日枫糖', hex: '#CE8648' },
-    { id: 'B14', name: '民谣木棕', hex: '#7D5137' },
-    { id: 'B15', name: '奶油暖黄', hex: '#F5DD8D' },
-    { id: 'B16', name: '奶橘猫橙', hex: '#EC8A52' },
-    { id: 'B17', name: '嫩芽果绿', hex: '#79B675' },
-    { id: 'B18', name: '草莓叶绿', hex: '#3F8654' },
-    { id: 'B19', name: '粉霞玫瑰', hex: '#E47B96' },
-    { id: 'B20', name: '法式酒红', hex: '#8F2D3E' },
-    { id: 'B21', name: '香芋浅紫', hex: '#C6B3DE' },
-    { id: 'B22', name: '夜空靛蓝', hex: '#374870' },
-    { id: 'B23', name: '浅米燕麦', hex: '#EFE4D2' },
-    { id: 'B24', name: '柔影浅褐', hex: '#B4937D' }
-  ];
-
-  const BEAD_TEMPLATES = [
-    {
-      id: 'liao-glasses',
-      name: '黑长直眼镜了了 (16×16)',
-      desc: '黑长直呆毛 + 窄框眼镜 + 右眼下泪痣 + 浅蓝粉围巾',
-      grid: [
-        '.......00.......',
-        '......0.........',
-        '....00000000....',
-        '...0000000000...',
-        '..000000000000..',
-        '..000777777000..',
-        '..007777777700..',
-        '..001117711100..',
-        '..001017710100..',
-        '..007877778000..',
-        '..00077i977000..',
-        '..000077770000..',
-        '..00aaa88aaa00..',
-        '..00a66aa66a00..',
-        '..00.bbaabb.00..',
-        '.....bb..bb.....'
-      ]
-    },
-    {
-      id: 'liao-fine-24',
-      name: '细腻白月光 (24×24)',
-      desc: '24×24 高细腻版：黑长直高光、窄框眼镜、泪痣与蓝白粉学院领结',
-      grid: [
-        '...........000..........',
-        '..........00............',
-        '........00000000........',
-        '......000000000000......',
-        '.....00011111111000.....',
-        '....0000000000000000....',
-        '....0000000000000000....',
-        '...000007777777700000...',
-        '...000077777777770000...',
-        '...000777777777777000...',
-        '...000111117711111000...',
-        '...000160017716001000...',
-        '...000111117711111000...',
-        '...000788777777880000...',
-        '...00077777ii77777000...',
-        '...000077777777770000...',
-        '...000000777777000000...',
-        '...0000aa668866aa0000...',
-        '...000aaaa8998aaaa000...',
-        '...000aaa6a88a6aaa000...',
-        '...000.bbbaaaabbb.000...',
-        '....00.bbbaaaabbb.00....',
-        '.......bbb....bbb.......',
-        '........................'
-      ]
-    },
-    {
-      id: 'strawberry-bunny',
-      name: '草莓小白兔 (16×16)',
-      desc: '了了最爱的白兔 + 大草莓 + 樱花粉小耳朵 🍓🐇',
-      grid: [
-        '....66....66....',
-        '...686....686...',
-        '...686....686...',
-        '...6666666666...',
-        '..666666666666..',
-        '..660666666066..',
-        '..686668866086..',
-        '...6666666666...',
-        '....66ghhg66....',
-        '...6669999666...',
-        '...669e99e966...',
-        '....69999996....',
-        '.....99e999.....',
-        '......9999......',
-        '.......99.......',
-        '................'
-      ]
-    },
-    {
-      id: 'autumn-kitty',
-      name: '秋日晴天小猫 (16×16)',
-      desc: '秋天暖阳 + 可爱小猫 + 蓝白小领巾 🐱🍁',
-      grid: [
-        '..66........66..',
-        '..686......686..',
-        '..688666666886..',
-        '..666666666666..',
-        '.66666666666666.',
-        '.66606666660666.',
-        '.68666688666686.',
-        '..666666666666..',
-        '...66aaaaaa66...',
-        '..66aa6aa6aa66..',
-        '..666aaaaaa666..',
-        '...6666666666..f',
-        '....66666666..cf',
-        '....66....66.cfc',
-        '.............cc.',
-        '................'
-      ]
-    },
-    {
-      id: 'winter-antler',
-      name: '冬日鹿角暖阳 (16×16)',
-      desc: '冬雪封面限定：小鹿角发箍 + 暖冬酒红围巾',
-      grid: [
-        '..d..........d..',
-        '..dd........dd..',
-        '...d.d....d.d...',
-        '....d000000d....',
-        '...0000000000...',
-        '..000077770000..',
-        '..007777777700..',
-        '..007077770700..',
-        '..007877778000..',
-        '..00077i977000..',
-        '..00jjjjjjjj00..',
-        '..00j6jjjj6j00..',
-        '..00.66jj66.00..',
-        '.....666666.....',
-        '.....66..66.....',
-        '................'
-      ]
-    },
-    {
-      id: 'qipao-moon',
-      name: '浅蓝旗袍白月光 (16×16)',
-      desc: '清冷氛围造型：浅蓝印花旗袍',
-      grid: [
-        '.....000000.....',
-        '...0000000000...',
-        '..000000000000..',
-        '..000777777000..',
-        '..007777777700..',
-        '..007077770700..',
-        '..007877778000..',
-        '..00077i977000..',
-        '..0000a66a0000..',
-        '..00.aabbaa.00..',
-        '....aa6aa6aa....',
-        '....aabbbbaa....',
-        '....aa6aa6aa....',
-        '.....aaaaaa.....',
-        '.....aa..aa.....',
-        '................'
-      ]
-    },
-    {
-      id: 'film-camera',
-      name: '胶片与雨水一盒 (16×16)',
-      desc: '法式胶片画报站纪念：复古胶片相机 + 蓝粉胶卷 📷',
-      grid: [
-        '................',
-        '....11111.......',
-        '...1666661..88..',
-        '.11111111111111.',
-        '.1mmmmmbbmmmmj1.',
-        '.1m1111111111m1.',
-        '.1m1166aa6611m1.',
-        '.1m16aabbba61m1.',
-        '.1m16ab66ba61m1.',
-        '.1m16ab66ba61m1.',
-        '.1m16aabbba61m1.',
-        '.1m1166aa6611m1.',
-        '.1m1111111111m1.',
-        '.1mmmmmmmmmmmm1.',
-        '..111111111111..',
-        '................'
-      ]
-    }
-  ];
-
   // ==================== 四季抽兔签（12款独一无二的可爱手绘兔兔表情包） ====================
   const FORTUNES = [
-    { id: 'moonlight', level: '上上签 · 白月光兔', title: '清冷心动', quote: '“这真的不是女明星吗？今天的好运断层领先！”', yi: '准点蹲晚间开播、拼一幅了了拼豆', ji: '提前下班、熬夜不睡', cap: '今天也是满分心动 ✨' },
+    { id: 'moonlight', level: '上上签 · 白月光兔', title: '清冷心动', quote: '“这真的不是女明星吗？今天的好运断层领先！”', yi: '准点蹲晚间开播、玩一局胶片翻翻乐', ji: '提前下班、熬夜不睡', cap: '今天也是满分心动 ✨' },
     { id: 'strawberry', level: '甜心签 · 草莓干饭兔', title: '莓有烦恼', quote: '“一口一个甜甜的大草莓，今天所有的坏心情都会融化！”', yi: '买一盒新鲜草莓、穿白蓝粉柔和色', ji: '委屈自己、忘记吃甜品', cap: '草莓自由，莓有烦恼 🍓' },
-    { id: 'catbun', level: '贴贴签 · 猫兔贴贴兔', title: '双倍软萌', quote: '“左拥小白兔、右抱小猫咪，今天是被毛茸茸偏爱的一天！”', yi: '撸猫看兔、去应援墙发一句夸夸', ji: '板着脸、独自生闷气', cap: '兔兔小猫一起贴贴 🐇🐱' },
+    { id: 'catbun', level: '贴贴签 · 猫兔贴贴兔', title: '双倍软萌', quote: '“左拥小白兔、右抱小猫咪，今天是被毛茸茸偏爱的一天！”', yi: '撸猫看兔、去「知了成林」发一句夸夸', ji: '板着脸、独自生闷气', cap: '兔兔小猫一起贴贴 🐇🐱' },
     { id: 'autumn', level: '晴天签 · 金秋落叶兔', title: '秋日晴空', quote: '“晴天微风配上一片金黄秋叶，愿你像秋天一样温柔明朗。”', yi: '出门晒晒太阳、听陈绮贞与张悬', ji: '窝在暗处内耗', cap: '秋日晴天最适合想你 🍁☀️' },
     { id: 'teleport', level: '魔法签 · 瞬间传送兔', title: '闪现好运', quote: '“咻——发动瞬间传送超能力，下一秒直接空降广州喝早茶！”', yi: '说走就走、立刻去办想做的事', ji: '拖延症发作', cap: '咻！瞬间传送到广州 ⚡🗼' },
     { id: 'singer', level: '上吉 · 雨水一盒歌姬兔', title: '温柔晚安', quote: '“戴上耳机听一遍《雨水一盒》和《可惜我是水瓶座》，晚安好梦。”', yi: '单曲循环民谣、早点躺平休息', ji: '太晚不睡、思绪太重', cap: '晚安，听首雨水一盒吧 🎧' },
@@ -330,7 +137,7 @@
     { id: 'drool', level: '中吉 · 口水流流兔', title: '嘴角沾甜', quote: '“祝你天天开心了，口水流流了，哈哈！楼下口水巾已备好~”', yi: '炫一支便利店甜筒、随身带小口水巾', ji: '饿着肚子看美食图', cap: '口水流流了，快递口水巾 🧻' },
     { id: 'sleepy', level: '好运签 · 护肝晚安兔', title: '早睡早安', quote: '“慢一点也没关系，累了就歇，bb 记得好好睡觉。”', yi: '喝杯温热牛奶、盖好小被子', ji: '通宵排位、猛灌冰美式', cap: '求你好好睡觉 Zzz 🌙' },
     { id: 'egg', level: '转运签 · 38元占卜兔', title: '花38元转大运', quote: '“38 元占卜生效中！所有熬过的夜，都会变成下一站的光。”', yi: '相信好事情正在路上、保持可爱', ji: '怀疑自己、轻言放弃', cap: '38元占卜：今日必转运 ✨' },
-    { id: 'postman', level: '限定签 · 四季邮差兔', title: '鸿雁传书', quote: '“你寄出去的每一份温柔，都会在下一季收到回信。”', yi: '去应援墙留一封信、拆一封水友来信', ji: '把想说的话憋在心里', cap: '叮咚！四季来信送达 ✉️' },
+    { id: 'postman', level: '限定签 · 四季邮差兔', title: '鸿雁传书', quote: '“你寄出去的每一份温柔，都会在下一季收到回信。”', yi: '去「知了成林」留一封信、拆一封水友来信', ji: '把想说的话憋在心里', cap: '叮咚！四季来信送达 ✉️' },
     { id: 'sudi', level: '老板签 · 好运卡死兔', title: '稳稳锁死', quote: '“苏哥看了都说好——今天的好运和快乐直接给你卡死！”', yi: '冲一波排位连胜、二等兵敬礼打卡', ji: '迟到忘记敬礼', cap: '把好运稳稳卡死！🐮' }
   ];
 
@@ -386,9 +193,8 @@
     { q: '在站内点击页面空白处蹦出的可爱小彩蛋图标是什么？', options: ['小口水巾', '小足球', '小平底锅', '小闹钟'], answers: [0], multi: false, explain: '呼应粉丝热梗“口水流流了，楼下卖口水巾都开法拉利啦”！' }
   ];
 
-  // -------------------- 摩天轮 6 座舱定义（靶场与哄睡二合一，6座舱每60°对称排布） --------------------
+  // 靶场与哄睡共用一个座舱。
   const rides = [
-    ['beads', '拼豆工坊', '拼豆工坊 Pro', '#e29577', 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'],
     ['fortune', '抽兔签', '四季抽兔签 · 12兔图鉴', '#dfa2af', 'M7 10C2 0 9-2 11 9h2c2-11 9-9 4 1 8 5 3 12-5 12S-1 15 7 10ZM9 14v1m6-1v1m-4 2 1 1 1-1'],
     ['aim', '靶场 · 哄睡', 'CS2 靶场 · 哄睡双模式', '#89c1c3', 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 1v6m0 10v6M1 12h6m10 0h6M10 12h4m-2-2v4'],
     ['quiz', '浓度测试', '老 i 了浓度测试（随机7题）', '#e7bc65', 'M1 9l11-6 11 6-11 6zM5 12v5q7 5 14 0v-5m3-2v7'],
@@ -397,8 +203,9 @@
   ];
 
   function renderWheel() {
-    const spokes = Array.from({ length: 24 }, (_, i) => `
-      <g transform="rotate(${15 * i} 250 235)">
+    const spokeCount = rides.length * 5;
+    const spokes = Array.from({ length: spokeCount }, (_, i) => `
+      <g transform="rotate(${360 * i / spokeCount} 250 235)">
         <path d="M250 65V209M250 65l46 21-46-1-46 1Z" opacity=".58"/>
         <circle cx="250" cy="65" r="3" fill="currentColor"/>
       </g>`).join('');
@@ -416,7 +223,7 @@
           <path transform="translate(32 34) scale(.83)" d="${icon}" fill="none" stroke="#523c39" stroke-width="2.2"/>
         </svg><span>${esc(name)}</span></a>`;
     }).join('');
-    return `<div class="park-wheel park-wheel-6">
+    return `<div class="park-wheel">
       <svg id="fair-rim" class="park-frame" viewBox="0 0 500 500" aria-hidden="true" stroke="currentColor" fill="none">
         <path d="M250 218 160 465h20l70-191 70 191h20Z" fill="#372a42" stroke-width="3"/>
         <path d="m169 462 81-224 81 224M213 379h74M202 410h96M181 451h138" stroke-width="2"/>
@@ -444,15 +251,15 @@
           ${sfxEnabled ? '🔊 游戏音效开' : '🔇 游戏音效关'}
         </button>
         <div class="park-lobby" hidden>
-          ${window.LiaoliaoPark.render()}
+          ${window.LiaoliaoPark.render(medalIds)}
           <div class="park-intro">
             <span class="lg-kicker">✦　LIAOLIAO ARCADE　✦</span>
             <h2 tabindex="-1">知了游乐园</h2>
-            <p>6 节主题座舱已就绪，选一个开始玩吧</p>
+            <p>${rides.length} 个座舱 · 6 种玩法</p>
           </div>
           ${renderWheel()}
           <div class="lg-tabs" aria-label="游戏列表">
-            ${rides.map(([id, , title]) => `<a class="lg-tab" href="#/games?play=${id}">${esc(title)}</a>`).join('')}
+            ${rides.map(([id, name, title]) => `<a class="lg-tab" href="#/games?play=${id}" aria-label="${esc(title)}">${esc(name)}</a>`).join('')}
           </div>
           <div class="lg-badges-bar">
             <div class="lg-badges-title">我的勋章 <span id="lgMedalsCount">0 / ${MEDAL_DEFS.length}</span></div>
@@ -461,90 +268,7 @@
           </div>
         </div>
 
-        <!-- 1. 拼豆工坊 Pro 2.0 -->
-        <div class="lg-panel lg-pane" id="lg-pane-beads">
-          <div class="lg-beads-grid">
-            <div>
-              <div class="lg-beads-head">
-                <div>
-                  <h3 id="lgBeadTitle">黑长直眼镜了了（16×16）</h3>
-                  <p id="lgBeadDesc">黑长直呆毛 + 窄框眼镜 + 右眼下泪痣 + 浅蓝粉围巾</p>
-                </div>
-                <div class="lg-progress">
-                  完成度 <strong id="lgBeadPct">0%</strong>
-                  <div class="lg-progress-track"><div class="lg-progress-fill" id="lgBeadBar"></div></div>
-                </div>
-              </div>
-              <div class="lg-canvas-box">
-                <canvas class="lg-bead-canvas" id="lgBeadCanvas" width="576" height="576"></canvas>
-                <div class="lg-iron-mask" id="lgIronMask" hidden>
-                  <div class="lg-iron-badge">✨ 熨斗加热融豆定型中…</div>
-                </div>
-              </div>
-              <div class="lg-btn-row">
-                <button type="button" class="lg-mini-btn" id="lgBeadUndo" title="撤销 Ctrl+Z">↩ 撤销</button>
-                <button type="button" class="lg-mini-btn" id="lgBeadRedo" title="重做 Ctrl+Y">↪ 重做</button>
-                <button type="button" class="lg-mini-btn" id="lgBeadHint">💡 提示一颗</button>
-                <button type="button" class="lg-mini-btn" id="lgBeadFill">⚡ 一键参考填满</button>
-                <button type="button" class="lg-mini-btn primary" id="lgBeadIron">🔥 熨斗定型</button>
-                <button type="button" class="lg-mini-btn" id="lgBeadExport">💾 导出成品 PNG</button>
-                <button type="button" class="lg-mini-btn" id="lgBeadClear">🗑️ 清空</button>
-              </div>
-            </div>
-
-            <aside>
-              <div class="lg-side-sec">
-                <h4>1. 选图纸 / 切换画板面积 / 照片转拼豆</h4>
-                <div class="lg-tpl-grid" id="lgTplList"></div>
-                <div class="lg-board-sizes" id="lgFreeSizes">
-                  <span style="font-size:12px;color:var(--muted)">空白自由板：</span>
-                  <button type="button" class="lg-size-chip" data-free-size="16">16×16</button>
-                  <button type="button" class="lg-size-chip" data-free-size="20">20×20</button>
-                  <button type="button" class="lg-size-chip" data-free-size="24">24×24</button>
-                  <button type="button" class="lg-size-chip" data-free-size="32">32×32 大板</button>
-                </div>
-                <div class="lg-photo-picks" id="lgSitePhotoPicks" hidden></div>
-                <div class="lg-upload-row">
-                  <label class="lg-upload-label">
-                    <input type="file" id="lgBeadPhotoIn" accept="image/*" hidden>
-                    📷 上传了了照片转图纸
-                  </label>
-                  <select class="lg-size-select" id="lgBeadGridSel" aria-label="照片转拼豆尺寸">
-                    <option value="16">16×16 简约</option>
-                    <option value="20" selected>20×20 标准</option>
-                    <option value="24">24×24 细腻</option>
-                    <option value="32">32×32 超精细</option>
-                  </select>
-                </div>
-                <p class="lg-tip">24 色柔和果冻拼豆！点站内写真或上传美照，最高支持 32×32 精细图纸。</p>
-              </div>
-
-              <div class="lg-side-sec">
-                <h4>2. 专业画笔与对照底图</h4>
-                <div class="lg-tools-grid">
-                  <button type="button" class="lg-tool-btn active" data-btool="paint">🖌️ 填豆</button>
-                  <button type="button" class="lg-tool-btn" data-btool="bucket">🪣 填充</button>
-                  <button type="button" class="lg-tool-btn" data-btool="erase">🧽 擦除</button>
-                  <button type="button" class="lg-tool-btn" data-btool="pick">💧 取色</button>
-                  <button type="button" class="lg-tool-btn" id="lgMirrorBtn">🪞 镜像关</button>
-                  <button type="button" class="lg-tool-btn" id="lgGridLinesBtn">＃ 网格开</button>
-                </div>
-                <label class="lg-slider-row">
-                  对照底图透明度：<strong id="lgGuideVal">38%</strong>
-                  <input type="range" id="lgGuideSlider" min="0" max="85" value="38">
-                </label>
-              </div>
-
-              <div class="lg-side-sec">
-                <h4>3. 24色柔彩豆仓 <span id="lgCurBead" style="color:var(--accent)">B01 曜石黑</span></h4>
-                <div class="lg-palette lg-palette-24" id="lgPalette"></div>
-                <div class="lg-usage" id="lgBeadUsage">点击或滑动开始放豆，这里实时统计每种色号用量~</div>
-              </div>
-            </aside>
-          </div>
-        </div>
-
-        <!-- 2. 四季抽兔签 & 12 兔图鉴 -->
+        <!-- 四季抽兔签 & 12 兔图鉴 -->
         <div class="lg-panel lg-pane" id="lg-pane-fortune">
           <div class="lg-fortune-layout">
             <div class="lg-cylinder" id="lgCylinder">
@@ -568,7 +292,7 @@
           </div>
         </div>
 
-        <!-- 3. 二合一：CS2 几何急停靶场 & 哄了了早睡大作战（内置双模式切换） -->
+        <!-- 二合一：CS2 几何急停靶场 & 哄了了早睡大作战（内置双模式切换） -->
         <div class="lg-panel lg-pane" id="lg-pane-aim">
           <div class="lg-mode-switch" id="lgAimModeSwitch" role="tablist" aria-label="靶场与哄睡模式切换">
             <button type="button" class="lg-mode-btn active" data-aim-sub="range" role="tab" aria-selected="true">🎯 几何急停靶场</button>
@@ -631,12 +355,12 @@
           </div>
         </div>
 
-        <!-- 5. 老 i 了浓度测试（随机7题 · 单选+多选） -->
+        <!-- 老 i 了浓度测试（随机7题 · 单选+多选） -->
         <div class="lg-panel lg-pane" id="lg-pane-quiz">
           <div class="lg-quiz-wrap" id="lgQuizBox"></div>
         </div>
 
-        <!-- 6. 新游戏：草莓晴天接接乐 -->
+        <!-- 草莓晴天接接乐 -->
         <div class="lg-panel lg-pane" id="lg-pane-berry">
           <div class="lg-aim-top">
             <div>
@@ -664,7 +388,7 @@
           </div>
         </div>
 
-        <!-- 7. 新游戏：白月光胶片翻翻乐 -->
+        <!-- 白月光胶片翻翻乐 -->
         <div class="lg-panel lg-pane" id="lg-pane-memory">
           <div class="lg-aim-top">
             <div>
@@ -693,540 +417,7 @@
     `;
   }
 
-  // ==================== 模块 1：拼豆工坊 Pro 2.0 ====================
-  function setupBeadStudio(root, ctx) {
-    const canvas = root.querySelector('#lgBeadCanvas');
-    const c2d = canvas.getContext('2d');
-    const ironMask = root.querySelector('#lgIronMask');
-    ironMask.hidden = true;
-
-    let size = 16;
-    let refGrid = [];
-    let userGrid = [];
-    let undoStack = [];
-    let redoStack = [];
-    let colorIdx = 0;
-    let tool = 'paint';
-    let mirror = false;
-    let showGridLines = true;
-    let guideAlpha = 0.38;
-    let ironed = false;
-    let drawing = false;
-    let strokeSaved = false;
-
-    const empty = (n) => Array.from({ length: n }, () => Array(n).fill(-1));
-    const clone = (g) => g.map((r) => r.slice());
-
-    function pushUndo() {
-      undoStack.push(clone(userGrid));
-      if (undoStack.length > 40) undoStack.shift();
-      redoStack = [];
-    }
-
-    function hexRgb(hex) {
-      const v = parseInt(hex.slice(1), 16);
-      return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
-    }
-
-    function shadeHex(hex, amt) {
-      const [r, g, b] = hexRgb(hex);
-      const clamp = (x) => Math.max(0, Math.min(255, Math.round(x)));
-      return `rgb(${clamp(r + amt)},${clamp(g + amt)},${clamp(b + amt)})`;
-    }
-
-    function nearestColor(r, g, b) {
-      let best = 0, minD = Infinity;
-      for (let i = 0; i < BEAD_PALETTE.length; i++) {
-        const [pr, pg, pb] = hexRgb(BEAD_PALETTE[i].hex);
-        const d = (r - pr) ** 2 * 0.3 + (g - pg) ** 2 * 0.59 + (b - pb) ** 2 * 0.11;
-        if (d < minD) { minD = d; best = i; }
-      }
-      return best;
-    }
-
-    // 更精致的半透明果冻/磨砂拼豆立体渲染
-    function drawBead(cx, cy, r, hex, melted) {
-      c2d.save();
-      if (melted) {
-        const s = r * 2.02;
-        const grad = c2d.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.1, cx, cy, r * 1.25);
-        grad.addColorStop(0, shadeHex(hex, 26));
-        grad.addColorStop(0.65, hex);
-        grad.addColorStop(1, shadeHex(hex, -22));
-        c2d.beginPath();
-        if (c2d.roundRect) c2d.roundRect(cx - s / 2, cy - s / 2, s, s, r * 0.44);
-        else c2d.rect(cx - s / 2, cy - s / 2, s, s);
-        c2d.fillStyle = grad;
-        c2d.fill();
-        // 温润融豆珠光
-        c2d.fillStyle = 'rgba(255,255,255,0.28)';
-        c2d.beginPath();
-        c2d.ellipse(cx - r * 0.28, cy - r * 0.3, r * 0.28, r * 0.18, -0.5, 0, Math.PI * 2);
-        c2d.fill();
-      } else {
-        // 柔和底投影
-        c2d.beginPath();
-        c2d.arc(cx + r * 0.06, cy + r * 0.09, r * 0.9, 0, Math.PI * 2);
-        c2d.fillStyle = 'rgba(65, 42, 34, 0.16)';
-        c2d.fill();
-
-        // 立体球面渐变
-        const grad = c2d.createRadialGradient(cx - r * 0.32, cy - r * 0.32, r * 0.12, cx, cy, r * 0.96);
-        grad.addColorStop(0, shadeHex(hex, 36));
-        grad.addColorStop(0.55, hex);
-        grad.addColorStop(1, shadeHex(hex, -30));
-        c2d.beginPath();
-        c2d.arc(cx, cy, r * 0.9, 0, Math.PI * 2);
-        c2d.fillStyle = grad;
-        c2d.fill();
-
-        c2d.lineWidth = Math.max(0.8, r * 0.09);
-        c2d.strokeStyle = 'rgba(40, 26, 20, 0.18)';
-        c2d.stroke();
-
-        // 双层珠光高光弧
-        c2d.beginPath();
-        c2d.arc(cx, cy, r * 0.66, -Math.PI * 0.85, -Math.PI * 0.26);
-        c2d.strokeStyle = 'rgba(255,255,255,0.58)';
-        c2d.lineWidth = Math.max(1, r * 0.14);
-        c2d.lineCap = 'round';
-        c2d.stroke();
-
-        // 拼豆中孔 + 内壁微阴影
-        c2d.beginPath();
-        c2d.arc(cx, cy, r * 0.3, 0, Math.PI * 2);
-        c2d.fillStyle = 'rgba(55, 36, 28, 0.22)';
-        c2d.fill();
-        c2d.beginPath();
-        c2d.arc(cx + r * 0.03, cy + r * 0.03, r * 0.24, 0, Math.PI * 2);
-        c2d.fillStyle = '#f4efe7';
-        c2d.fill();
-      }
-      c2d.restore();
-    }
-
-    function renderBoard() {
-      const W = canvas.width;
-      const cell = W / size;
-      c2d.clearRect(0, 0, W, W);
-      c2d.fillStyle = ironed ? '#fffefa' : '#f4efe7';
-      c2d.fillRect(0, 0, W, W);
-
-      if (showGridLines && !ironed) {
-        c2d.strokeStyle = 'rgba(88,58,43,0.09)';
-        c2d.lineWidth = 1;
-        for (let i = 1; i < size; i++) {
-          const p = Math.round(i * cell) + 0.5;
-          c2d.beginPath(); c2d.moveTo(p, 0); c2d.lineTo(p, W); c2d.stroke();
-          c2d.beginPath(); c2d.moveTo(0, p); c2d.lineTo(W, p); c2d.stroke();
-        }
-        // 每 4 格一条浅辅助基准线，大板 24/32 更好对位
-        if (size >= 20) {
-          c2d.strokeStyle = 'rgba(88,58,43,0.18)';
-          for (let i = 4; i < size; i += 4) {
-            const p = Math.round(i * cell) + 0.5;
-            c2d.beginPath(); c2d.moveTo(p, 0); c2d.lineTo(p, W); c2d.stroke();
-            c2d.beginPath(); c2d.moveTo(0, p); c2d.lineTo(W, p); c2d.stroke();
-          }
-        }
-      }
-
-      for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-          const cx = x * cell + cell / 2;
-          const cy = y * cell + cell / 2;
-          if (!ironed) {
-            c2d.beginPath();
-            c2d.arc(cx, cy, Math.max(1.1, cell * 0.085), 0, Math.PI * 2);
-            c2d.fillStyle = 'rgba(88,58,43,0.17)';
-            c2d.fill();
-          }
-          const rIdx = refGrid[y]?.[x] ?? -1;
-          if (rIdx >= 0 && userGrid[y][x] < 0 && guideAlpha > 0 && !ironed) {
-            c2d.save();
-            c2d.globalAlpha = guideAlpha;
-            c2d.beginPath();
-            c2d.arc(cx, cy, cell * 0.4, 0, Math.PI * 2);
-            c2d.fillStyle = BEAD_PALETTE[rIdx].hex;
-            c2d.fill();
-            c2d.restore();
-          }
-          const uIdx = userGrid[y][x];
-          if (uIdx >= 0) drawBead(cx, cy, cell * 0.46, BEAD_PALETTE[uIdx].hex, ironed);
-        }
-      }
-    }
-
-    function updateProgress() {
-      let totalRef = 0, matched = 0, placed = 0;
-      const counts = {};
-      for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-          const u = userGrid[y][x];
-          if (u >= 0) { placed++; counts[u] = (counts[u] || 0) + 1; }
-          if (refGrid[y][x] >= 0) { totalRef++; if (u === refGrid[y][x]) matched++; }
-        }
-      }
-      const pct = totalRef > 0 ? Math.round((matched / totalRef) * 100) : Math.min(100, Math.round((placed / (size * size)) * 100));
-      root.querySelector('#lgBeadPct').textContent = `${pct}%（${placed} 颗）`;
-      root.querySelector('#lgBeadBar').style.width = `${pct}%`;
-      const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-      root.querySelector('#lgBeadUsage').textContent = entries.length
-        ? '已用豆色：' + entries.map(([i, n]) => `${BEAD_PALETTE[i].id}×${n}`).join(' · ')
-        : '点击或滑动开始放豆，这里实时统计每种色号用量~';
-    }
-
-    function loadTpl(tpl) {
-      size = tpl.grid.length;
-      refGrid = tpl.grid.map((row) => row.split('').map((c) => (c === '.' ? -1 : BEAD_KEYS.indexOf(c))));
-      userGrid = empty(size);
-      undoStack = [];
-      redoStack = [];
-      ironed = false;
-      root.querySelector('#lgBeadTitle').textContent = tpl.name;
-      root.querySelector('#lgBeadDesc').textContent = tpl.desc;
-      root.querySelectorAll('.lg-tpl-btn').forEach((b) => b.classList.toggle('active', b.dataset.tpl === tpl.id));
-      root.querySelectorAll('[data-free-size]').forEach((b) => b.classList.remove('active'));
-      renderBoard();
-      updateProgress();
-    }
-
-    function loadFreeBoard(n) {
-      size = n;
-      refGrid = empty(n);
-      userGrid = empty(n);
-      undoStack = [];
-      redoStack = [];
-      ironed = false;
-      root.querySelector('#lgBeadTitle').textContent = `空白自由创作板（${n}×${n}）`;
-      root.querySelector('#lgBeadDesc').textContent = '24 色柔彩豆仓已就绪，可开镜像或油漆桶自由设计专属拼豆！';
-      root.querySelectorAll('.lg-tpl-btn').forEach((b) => b.classList.remove('active'));
-      root.querySelectorAll('[data-free-size]').forEach((b) => b.classList.toggle('active', Number(b.dataset.freeSize) === n));
-      renderBoard();
-      updateProgress();
-    }
-
-    function loadImageAsBeads(src, title) {
-      const targetSize = Number(root.querySelector('#lgBeadGridSel').value) || 20;
-      const img = new Image();
-      if (location.protocol !== 'file:' && !String(src).startsWith('data:')) {
-        img.crossOrigin = 'anonymous';
-      }
-      img.onload = () => {
-        const off = document.createElement('canvas');
-        off.width = targetSize;
-        off.height = targetSize;
-        const octx = off.getContext('2d');
-        const s = Math.min(img.width, img.height);
-        octx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, targetSize, targetSize);
-        let data;
-        try { data = octx.getImageData(0, 0, targetSize, targetSize).data; }
-        catch {
-          ctx.toast(location.protocol === 'file:'
-            ? '双击 file:// 打开受浏览器像素安全限制，请用 http 本地服务打开，或点下方「上传了了照片转图纸」直接选图'
-            : '该图片因跨域策略无法采样，可点「上传了了照片转图纸」选择本地图片');
-          return;
-        }
-        size = targetSize;
-        refGrid = empty(size);
-        userGrid = empty(size);
-        undoStack = [];
-        redoStack = [];
-        for (let y = 0; y < size; y++) {
-          for (let x = 0; x < size; x++) {
-            const idx = (y * size + x) * 4;
-            refGrid[y][x] = data[idx + 3] < 40 ? -1 : nearestColor(data[idx], data[idx + 1], data[idx + 2]);
-          }
-        }
-        ironed = false;
-        root.querySelector('#lgBeadTitle').textContent = `${title}（${size}×${size} 照片转制）`;
-        root.querySelector('#lgBeadDesc').textContent = '已用 24 色柔彩豆仓自动量化！可照着填豆或一键填满后微调~';
-        root.querySelectorAll('.lg-tpl-btn, [data-free-size]').forEach((b) => b.classList.remove('active'));
-        renderBoard();
-        updateProgress();
-        ctx.toast(`已生成 ${size}×${size} 精细拼豆图纸！`);
-      };
-      img.onerror = () => ctx.toast('照片加载失败，请重试或上传本地图片');
-      img.src = src;
-    }
-
-    function floodFill(sx, sy, targetColor, newColor) {
-      if (targetColor === newColor) return;
-      const q = [[sx, sy]];
-      const visited = new Set();
-      while (q.length) {
-        const [x, y] = q.shift();
-        const k = y * size + x;
-        if (x < 0 || y < 0 || x >= size || y >= size || visited.has(k)) continue;
-        if (userGrid[y][x] !== targetColor) continue;
-        visited.add(k);
-        userGrid[y][x] = newColor;
-        q.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
-      }
-    }
-
-    function selectColor(i) {
-      colorIdx = i;
-      const c = BEAD_PALETTE[i];
-      root.querySelector('#lgCurBead').textContent = `${c.id} ${c.name}`;
-      root.querySelectorAll('.lg-swatch').forEach((el, idx) => el.classList.toggle('active', idx === i));
-    }
-
-    function setTool(t) {
-      tool = t;
-      root.querySelectorAll('[data-btool]').forEach((b) => b.classList.toggle('active', b.dataset.btool === t));
-    }
-
-    function applyAt(e) {
-      const rect = canvas.getBoundingClientRect();
-      const pt = e.touches ? e.touches[0] : e;
-      const x = Math.floor(((pt.clientX - rect.left) / rect.width) * size);
-      const y = Math.floor(((pt.clientY - rect.top) / rect.height) * size);
-      if (x < 0 || y < 0 || x >= size || y >= size) return;
-
-      if (tool === 'pick') {
-        const picked = userGrid[y][x] >= 0 ? userGrid[y][x] : refGrid[y][x];
-        if (picked >= 0) { selectColor(picked); setTool('paint'); }
-        return;
-      }
-
-      ironed = false;
-      if (tool === 'bucket') {
-        pushUndo();
-        floodFill(x, y, userGrid[y][x], colorIdx);
-        SFX.pop(colorIdx);
-        renderBoard();
-        updateProgress();
-        return;
-      }
-
-      const nextVal = tool === 'erase' ? -1 : colorIdx;
-      const targets = [[x, y]];
-      if (mirror) targets.push([size - 1 - x, y]);
-      let changed = false;
-      for (const [tx, ty] of targets) {
-        if (userGrid[ty][tx] !== nextVal) {
-          if (!strokeSaved) { pushUndo(); strokeSaved = true; }
-          userGrid[ty][tx] = nextVal;
-          changed = true;
-        }
-      }
-      if (changed) {
-        if (tool === 'erase') SFX.erase(); else SFX.pop(colorIdx);
-        renderBoard();
-        updateProgress();
-      }
-    }
-
-    const tplWrap = root.querySelector('#lgTplList');
-    tplWrap.innerHTML = BEAD_TEMPLATES.map((t) => `<button type="button" class="lg-tpl-btn" data-tpl="${t.id}">${esc(t.name)}</button>`).join('');
-    tplWrap.addEventListener('click', (e) => {
-      const b = e.target.closest('.lg-tpl-btn');
-      if (!b) return;
-      const tpl = BEAD_TEMPLATES.find((t) => t.id === b.dataset.tpl);
-      if (tpl) loadTpl(tpl);
-    });
-
-    root.querySelector('#lgFreeSizes').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-free-size]');
-      if (b) loadFreeBoard(Number(b.dataset.freeSize));
-    });
-
-    const wallpapers = window.collection98?.catalog.map(([id, title]) => ({
-      title, image_url: '/stars/liaoliao/media/folio/' + id + '-s.webp'
-    })) || ctx.data?.wallpapers || [];
-    const pickWrap = root.querySelector('#lgSitePhotoPicks');
-    if (wallpapers.length) {
-      pickWrap.hidden = false;
-      pickWrap.innerHTML = wallpapers.map((w) => `
-        <button type="button" class="lg-photo-pick" data-src="${esc(w.image_url)}" data-title="${esc(w.title || '站内写真')}" title="点此将「${esc(w.title || '站内写真')}」转为拼豆图纸">
-          <img src="${esc(w.image_url)}" alt="${esc(w.title || '')}" loading="lazy">
-        </button>
-      `).join('');
-      pickWrap.addEventListener('click', (e) => {
-        const b = e.target.closest('.lg-photo-pick');
-        if (b) loadImageAsBeads(b.dataset.src, b.dataset.title);
-      });
-    }
-
-    const palEl = root.querySelector('#lgPalette');
-    palEl.innerHTML = BEAD_PALETTE.map((c, i) => `
-      <button type="button" class="lg-swatch ${i === 0 ? 'active' : ''}" data-cidx="${i}" title="${c.id} ${c.name}">
-        <span class="lg-bead-dot" style="background:${c.hex}"></span><span>${c.id}</span>
-      </button>
-    `).join('');
-    palEl.addEventListener('click', (e) => {
-      const sw = e.target.closest('.lg-swatch');
-      if (!sw) return;
-      selectColor(Number(sw.dataset.cidx));
-      if (tool === 'erase') setTool('paint');
-    });
-
-    root.querySelectorAll('[data-btool]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.btool)));
-
-    const mirrorBtn = root.querySelector('#lgMirrorBtn');
-    mirrorBtn.addEventListener('click', () => {
-      mirror = !mirror;
-      mirrorBtn.classList.toggle('active', mirror);
-      mirrorBtn.textContent = mirror ? '🪞 镜像开' : '🪞 镜像关';
-    });
-
-    const gridBtn = root.querySelector('#lgGridLinesBtn');
-    gridBtn.classList.add('active');
-    gridBtn.addEventListener('click', () => {
-      showGridLines = !showGridLines;
-      gridBtn.classList.toggle('active', showGridLines);
-      gridBtn.textContent = showGridLines ? '＃ 网格开' : '＃ 网格关';
-      renderBoard();
-    });
-
-    const slider = root.querySelector('#lgGuideSlider');
-    slider.addEventListener('input', () => {
-      guideAlpha = Number(slider.value) / 100;
-      root.querySelector('#lgGuideVal').textContent = `${slider.value}%`;
-      renderBoard();
-    });
-
-    const onUp = () => { drawing = false; strokeSaved = false; };
-    canvas.addEventListener('pointerdown', (e) => {
-      if (e.button && e.button !== 0) return;
-      canvas.setPointerCapture?.(e.pointerId);
-      drawing = true; strokeSaved = false;
-      applyAt(e);
-    });
-    canvas.addEventListener('pointermove', (e) => { if (drawing && tool !== 'bucket') applyAt(e); });
-    canvas.addEventListener('pointerup', onUp);
-    canvas.addEventListener('pointercancel', onUp);
-    window.addEventListener('mouseup', onUp);
-
-    function doUndo() {
-      if (!undoStack.length) { ctx.toast('已经撤回到最初状态啦~'); return; }
-      redoStack.push(clone(userGrid));
-      userGrid = undoStack.pop();
-      ironed = false;
-      SFX.erase();
-      renderBoard();
-      updateProgress();
-    }
-    function doRedo() {
-      if (!redoStack.length) { ctx.toast('没有可重做的步骤啦~'); return; }
-      undoStack.push(clone(userGrid));
-      userGrid = redoStack.pop();
-      ironed = false;
-      SFX.pop(2);
-      renderBoard();
-      updateProgress();
-    }
-
-    const onKey = (e) => {
-      if (activeTab !== 'beads' || e.target.closest('input, textarea, [contenteditable], dialog')) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); }
-      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
-    };
-    window.addEventListener('keydown', onKey);
-    registerCleanup(() => {
-      window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('keydown', onKey);
-    });
-
-    root.querySelector('#lgBeadUndo').addEventListener('click', doUndo);
-    root.querySelector('#lgBeadRedo').addEventListener('click', doRedo);
-
-    root.querySelector('#lgBeadHint').addEventListener('click', () => {
-      const miss = [];
-      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-        if (refGrid[y][x] >= 0 && userGrid[y][x] !== refGrid[y][x]) miss.push([x, y, refGrid[y][x]]);
-      }
-      if (!miss.length) { ctx.toast('已经拼完啦，快点「熨斗定型」！'); return; }
-      pushUndo();
-      const [x, y, c] = miss[Math.floor(Math.random() * miss.length)];
-      userGrid[y][x] = c;
-      selectColor(c);
-      SFX.pop(c);
-      renderBoard();
-      updateProgress();
-    });
-
-    root.querySelector('#lgBeadFill').addEventListener('click', () => {
-      pushUndo();
-      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-        if (refGrid[y][x] >= 0) userGrid[y][x] = refGrid[y][x];
-      }
-      ironed = false;
-      SFX.win();
-      renderBoard();
-      updateProgress();
-      ctx.toast('已按参考底图填满，可以继续自由改色或熨斗定型~');
-    });
-
-    root.querySelector('#lgBeadIron').addEventListener('click', () => {
-      let placed = 0;
-      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (userGrid[y][x] >= 0) placed++;
-      if (placed < 8) { ctx.toast('再多放几颗豆子再熨斗定型吧~'); return; }
-      ironMask.hidden = false;
-      SFX.win();
-      const t = setTimeout(() => {
-        ironed = true;
-        ironMask.hidden = true;
-        renderBoard();
-        unlockMedal('beads');
-        ctx.toast('✨ 熨斗定型完成！点击导出 PNG 保存你的专属拼豆挂件~');
-      }, 620);
-      registerCleanup(() => clearTimeout(t));
-    });
-
-    root.querySelector('#lgBeadExport').addEventListener('click', () => {
-      const style = getComputedStyle(root);
-      const accent = style.getPropertyValue('--accent').trim() || '#905522';
-      const paper = style.getPropertyValue('--paper').trim() || '#fffbf2';
-      const out = document.createElement('canvas');
-      out.width = 640; out.height = 730;
-      const octx = out.getContext('2d');
-      octx.fillStyle = paper;
-      octx.fillRect(0, 0, 640, 730);
-      octx.strokeStyle = accent;
-      octx.lineWidth = 4;
-      octx.strokeRect(16, 16, 608, 698);
-      octx.setLineDash([6, 6]);
-      octx.lineWidth = 1.5;
-      octx.strokeRect(26, 26, 588, 678);
-      octx.setLineDash([]);
-      octx.drawImage(canvas, 44, 44, 552, 552);
-      octx.fillStyle = accent;
-      octx.textAlign = 'center';
-      octx.font = 'bold 24px serif';
-      octx.fillText('了了 · 知了游乐园拼豆工坊', 320, 646);
-      octx.fillStyle = '#746355';
-      octx.font = '15px sans-serif';
-      octx.fillText(`${size}×${size} 作品 · 虎牙 31460383 · i了应援站`, 320, 678);
-      const a = document.createElement('a');
-      a.download = `liaoliao-beads-${size}x${size}-${Date.now()}.png`;
-      a.href = out.toDataURL('image/png');
-      a.click();
-      ctx.toast('已导出高清拼豆作品 PNG！');
-    });
-
-    root.querySelector('#lgBeadClear').addEventListener('click', () => {
-      pushUndo();
-      userGrid = empty(size);
-      ironed = false;
-      renderBoard();
-      updateProgress();
-    });
-
-    root.querySelector('#lgBeadPhotoIn').addEventListener('change', (e) => {
-      const f = e.target.files?.[0];
-      if (!f) return;
-      const r = new FileReader();
-      r.onload = () => loadImageAsBeads(r.result, f.name.replace(/\.[^.]+$/, '').slice(0, 18));
-      r.readAsDataURL(f);
-      e.target.value = '';
-    });
-
-    loadTpl(BEAD_TEMPLATES[0]);
-  }
-
-  // ==================== 模块 2：四季抽兔签 + 12 兔图鉴 ====================
+  // ==================== 四季抽兔签 + 12 兔图鉴 ====================
   function setupFortune(root, ctx) {
     const cyl = root.querySelector('#lgCylinder');
     const res = root.querySelector('#lgFortuneResult');
@@ -1334,7 +525,7 @@
     renderDex();
   }
 
-  // ==================== 模块 3：哄了了早睡大作战 ====================
+  // ==================== 哄了了早睡大作战 ====================
   function setupSleepGame(root) {
     const arena = root.querySelector('#lgSleepArena');
     const overlay = root.querySelector('#lgSleepOverlay');
@@ -1461,7 +652,7 @@
     });
   }
 
-  // ==================== 模块 4：CS2 几何急停靶场（圆/三角/星/菱形/警报八边形 + 7阶枪法称号） ====================
+  // ==================== CS2 几何急停靶场（圆/三角/星/菱形/警报八边形 + 7阶枪法称号） ====================
   function buildShapeTargetSvg(shape, fill, stroke) {
     const shapes = {
       circle: `<circle cx="36" cy="36" r="32" fill="${fill}" stroke="${stroke}" stroke-width="3"/><circle cx="36" cy="36" r="24" fill="none" stroke="${stroke}" stroke-width="1" opacity=".3"/>`,
@@ -1524,8 +715,19 @@
       root.querySelector('#lgAimAcc').textContent = `${acc}%`;
     }
 
+    function fitArena() {
+      if (!running || !arena.getClientRects().length) return;
+      const { top, bottom } = gameViewport();
+      arena.style.maxHeight = `${Math.max(DIFFS[diff].size + 18, bottom - top)}px`;
+      const rect = arena.getBoundingClientRect();
+      if (rect.top < top || rect.bottom > bottom) {
+        window.scrollBy({ top: rect.top - top, behavior: 'instant' });
+      }
+    }
+
     function finish() {
       running = false;
+      arena.style.maxHeight = '';
       clearInterval(tickT);
       clearInterval(spawnT);
       arena.querySelectorAll('.lg-target').forEach((n) => n.remove());
@@ -1554,10 +756,10 @@
       el.style.width = `${cfg.size}px`;
       el.style.height = `${cfg.size}px`;
       el.innerHTML = `${buildShapeTargetSvg(spec.shape, spec.fill, spec.stroke)}<span class="lg-shape-inner"><b>${spec.icon}</b><small>${spec.label}</small></span>`;
-      const maxX = Math.max(16, arena.clientWidth - cfg.size - 16);
-      const maxY = Math.max(16, arena.clientHeight - cfg.size - 16);
-      el.style.left = `${8 + Math.random() * maxX}px`;
-      el.style.top = `${8 + Math.random() * maxY}px`;
+      // 使用可移动距离的比例，旋转屏幕后已生成的靶标也保留 8px 边距。
+      const offset = () => `calc(8px + (100% - ${cfg.size + 16}px) * ${Math.random()})`;
+      el.style.left = offset();
+      el.style.top = offset();
 
       el.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1605,13 +807,15 @@
       hud();
     });
 
-    root.querySelector('#lgAimStartBtn').addEventListener('click', () => {
+    root.querySelector('#lgAimStartBtn').addEventListener('click', (event) => {
+      event.stopPropagation();
       const cfg = DIFFS[diff];
       arena.querySelectorAll('.lg-target, .lg-pop-score').forEach((n) => n.remove());
       overlay.hidden = true;
       running = true;
       score = 0; combo = 0; maxCombo = 0; hits = 0; shots = 0; left = cfg.time;
       hud();
+      fitArena();
       spawn();
       spawnT = setInterval(() => { if (playing('aim')) spawn(); }, cfg.spawnMs);
       tickT = setInterval(() => {
@@ -1622,8 +826,16 @@
       }, 1000);
     });
 
+    // 重新进入进行中的靶场时，场地会从隐藏恢复到可见。
+    const resize = new ResizeObserver(() => {
+      if (running && arena.getClientRects().length) requestAnimationFrame(fitArena);
+    });
+    resize.observe(arena);
+    window.addEventListener('resize', fitArena);
     registerCleanup(() => {
       running = false;
+      resize.disconnect();
+      window.removeEventListener('resize', fitArena);
       clearInterval(tickT);
       clearInterval(spawnT);
     });
@@ -1632,7 +844,7 @@
     hud();
   }
 
-  // ==================== 模块 5：老 i 了浓度测试（单选+多选，每次随机抽 7 题） ====================
+  // ==================== 老 i 了浓度测试（单选+多选，每次随机抽 7 题） ====================
   function setupQuiz(root, ctx) {
     const box = root.querySelector('#lgQuizBox');
     let questions = [];
@@ -1667,6 +879,15 @@
       ctx.toast('已导出《老 i 了浓度鉴定证书》PNG！');
     }
 
+    function revealQuizHeading() {
+      if (!box.getClientRects().length) return;
+      const { top, bottom } = gameViewport();
+      const startY = box.getBoundingClientRect().top;
+      if (startY < top || box.querySelector('h3').getBoundingClientRect().bottom > bottom) {
+        window.scrollBy({ top: startY - top, behavior: 'instant' });
+      }
+    }
+
     function renderStart() {
       clearT();
       box.innerHTML = `
@@ -1682,6 +903,7 @@
       `;
       box.querySelector('#lgQuizNormal').addEventListener('click', () => start(false));
       box.querySelector('#lgQuizSpeed').addEventListener('click', () => start(true));
+      revealQuizHeading();
     }
 
     function start(isSpeed) {
@@ -1725,6 +947,7 @@
       `;
       box.querySelector('#lgQuizCert').addEventListener('click', () => exportCert(pct, rank, score, questions.length));
       box.querySelector('#lgQuizRetry').addEventListener('click', renderStart);
+      revealQuizHeading();
     }
 
     function renderQuestion() {
@@ -1737,7 +960,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap">
           <span class="lg-kicker" style="margin:0">QUESTION ${idx + 1} / ${questions.length} ${item.multi ? '· 多选题' : '· 单选题'}</span>
           <span style="font-size:13px;color:var(--accent);font-weight:600">
-            已答对 ${score} 题 ${timed ? `<span id="lgQuizTimer" style="margin-left:8px">⏱️ ${timeLeft}s</span>` : ''}
+            已答对 <span id="lgQuizScore">${score}</span> 题 ${timed ? `<span id="lgQuizTimer" style="margin-left:8px">⏱️ ${timeLeft}s</span>` : ''}
           </span>
         </div>
         <h3 style="margin:0 0 14px;font:700 19px/1.45 var(--serif)">
@@ -1754,12 +977,15 @@
         <div id="lgQuizFb"></div>
       `;
 
+      revealQuizHeading();
+
       function grade(chosenSet) {
         if (answered) return;
         answered = true;
         const ansSet = new Set(item.answers);
         const ok = chosenSet.size === ansSet.size && [...ansSet].every((a) => chosenSet.has(a));
         if (ok) { score++; SFX.good(); } else { SFX.bad(); }
+        box.querySelector('#lgQuizScore').textContent = score;
 
         box.querySelectorAll('.lg-quiz-opt').forEach((b) => {
           const oi = Number(b.dataset.opt);
@@ -1805,7 +1031,7 @@
     renderStart();
   }
 
-  // ==================== 模块 6（新增）：🍓 草莓晴天接接乐 ====================
+  // ==================== 🍓 草莓晴天接接乐 ====================
   function setupBerryGame(root, ctx) {
     const canvas = root.querySelector('#lgBerryCanvas');
     const g = canvas.getContext('2d');
@@ -2061,7 +1287,7 @@
     updateHud();
   }
 
-  // ==================== 模块 7（新增）：🎞️ 白月光胶片翻翻乐 ====================
+  // ==================== 🎞️ 白月光胶片翻翻乐 ====================
   function setupMemoryGame(root, ctx) {
     const gridEl = root.querySelector('#lgMemGrid');
     const bannerEl = root.querySelector('#lgMemBanner');
@@ -2289,7 +1515,6 @@
       SFX.pop(2);
     });
 
-    setupBeadStudio(container, activeCtx);
     setupFortune(container, activeCtx);
     setupSleepGame(container, activeCtx);
     setupAimGame(container, activeCtx);

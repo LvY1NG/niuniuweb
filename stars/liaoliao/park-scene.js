@@ -38,17 +38,18 @@
       <path d="M2 27q17-4 23 6 3-12 20-15M57 53q10-2 16 5 2-9 14-11M85 14q13-1 18 7 4-9 15-12M124 38q8-2 12 4 4-7 11-7"/>
     </svg>`;
 
-  function garland(side) {
-    const prizes = side === 'left' ? ['beads','dex4','dex8'] : ['sleep','aim','quiz'];
+  function garland(side, prizes) {
+    const slots = 21;
+    const lamps = new Map(prizes.map((id, i) => [Math.floor((i + 0.5) * slots / prizes.length), id]));
     const flags = ['#ee9869','#f6ce79','#77b8b0','#efa3a2'];
     return `<svg class="fair-strand fair-${side}" viewBox="0 0 560 142" aria-hidden="true">
       <path d="M-10 5Q265 179 560-10" stroke="#502e3a" stroke-width="3" fill="none"/>
       <path d="M-10 5Q265 179 560-10" stroke="#ffd593" stroke-width="1" fill="none"/>
-      ${repeat(21,i=>{
-        const t=(i+1)/22, x=-10+550*t+20*t*t, y=5+348*t-363*t*t;
+      ${repeat(slots,i=>{
+        const t=(i+1)/(slots+1), x=-10+550*t+20*t*t, y=5+348*t-363*t*t;
         const angle=Math.atan2(348-726*t,550+40*t)*180/Math.PI;
         return `<g transform="translate(${x} ${y})">
-          ${[4,10,16].includes(i) ? `<g class="fair-prize" data-lamp="${prizes[(i-4)/6]}">
+          ${lamps.has(i) ? `<g class="fair-prize" data-lamp="${lamps.get(i)}">
             <path d="M0 0V20" stroke="#facc87" stroke-width="2"/>
             <path d="m0 15 5 11 13 2-10 9 3 13-11-6-11 6 3-13-10-9 13-2Z" stroke="#ffd18a" stroke-width="2"/>
           </g>` : i%2 ? `<g transform="rotate(${angle})"><path class="fair-flag" style="animation-delay:-${i*.29}s" fill="${flags[(i>>1)%4]}" d="M-14 0H14L4 31Z"/></g>`:
@@ -161,12 +162,13 @@
     ${repeat(25,i=>`<i class="fair-fly" style="left:${i*41%100}%;bottom:${2+i*7%19}%;animation-delay:-${i*.47}s"></i>`)}`;
   }
 
-  function render() {
+  function render(medalIds) {
+    const split = Math.ceil(medalIds.length / 2);
     return `<div class="fair-land">
       <div class="fair-heavens" aria-hidden="true">${sky()}</div>
       <div class="fair-town" aria-hidden="true">${skyline()}</div>
       ${shore()}${carousel()}
-      ${garland('left')}${garland('right')}
+      ${garland('left', medalIds.slice(0, split))}${garland('right', medalIds.slice(split))}
       <canvas class="fair-fireworks" aria-hidden="true"></canvas>
     </div>`;
   }

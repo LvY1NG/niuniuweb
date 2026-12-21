@@ -1,27 +1,50 @@
 /* 浮光 · 导航及主站水友入口 */
+body header .nav-submit { min-width:max-content; padding-inline:14px }
 @media(min-width:861px) {
-  body header { grid-template-columns:minmax(max-content,1fr) auto minmax(max-content,1fr) auto auto }
+  /* 长昵称可省略，投稿按钮和登录文字都保留完整宽度。 */
+  body header { grid-template-columns:minmax(max-content,1fr) auto minmax(max-content,1fr) auto minmax(4em,max-content) }
+}
+@media(min-width:861px) and (max-width:1460px) {
+  body header { padding-inline:16px; gap:10px }
+  html body header nav.orbit91 a[data-route] { padding-inline:clamp(7px,5vw - 55px,14px); gap:5px }
 }
 @media(min-width:861px) and (max-width:1320px) {
-  body header { padding-inline:16px; gap:10px }
-  html body header nav.orbit91 a[data-route] { padding-inline:7px; gap:5px }
   body header nav [data-route=guides] i { display:none }
 }
-@media(min-width:861px) and (max-width:1030px) {
+@media(min-width:861px) and (max-width:1150px) {
   body header { gap:7px; padding-inline:10px }
   html body header nav.orbit91 a[data-route] { padding-inline:4px; font-size:13px }
   html body header nav.orbit91 a[data-route] .tab-ico { width:20px; height:20px }
 }
+@media(min-width:861px) and (max-width:975px) {
+  body header .nav-submit { font-size:13px; padding-inline:12px; gap:3px }
+  html body header nav.orbit91 { gap:1px }
+  html body header nav.orbit91 a[data-route] { padding-inline:2px; gap:3px }
+  html body header nav.orbit91 a[data-route]>span { letter-spacing:0 }
+}
 @media(max-width:860px) {
   body header nav.orbit91 { grid-template-columns:repeat(6,minmax(0,1fr)) }
+  body header .nav-submit { padding-inline:12px }
   #memberNavSlot { font-size:13px }
 }
-@media(max-width:410px) {
+@media(max-width:440px) {
   body header { padding-inline:9px; gap:6px }
+  /* 右侧预留桌宠，按底栏可用宽度为六个栏目留出间隔。 */
+  body header nav.orbit91 { container-type:inline-size }
+  html body header nav.orbit91 a[data-route]>span {
+    font-size:clamp(10px,4vw - 4.8px,12px);
+    font-size:clamp(10px,4.1667cqi - 1px,12px);
+    letter-spacing:0
+  }
 }
-@media(max-width:380px) {
+@media(max-width:356px) {
+  html body header nav.orbit91 a[data-route]>span { scale:.84 1 }
+}
+@media(max-width:410px) {
   #memberNavSlot #nnmLoginBtn { font-size:0 }
   #memberNavSlot #nnmLoginBtn::after { content:"登录"; font-size:13px }
+}
+@media(max-width:460px) {
   #memberNavSlot .nnm-trigger.is-logged { gap:3px }
   #memberNavSlot .nnm-name { position:absolute; width:1px; height:1px; clip-path:inset(50%) }
 }

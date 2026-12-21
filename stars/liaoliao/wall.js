@@ -53,7 +53,7 @@ window.BangbangWall = (() => {
 
   function wall(){
    return `<section class="w-wall letters90">
-    <div class="head90">${heading('应援墙','')}
+    <div class="head90">${heading('知了成林','')}
     ${trail}<button type="button" class="write90" aria-haspopup="dialog">
      <svg viewBox="0 0 68 50" width="60" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
       <path fill="var(--paper984)" d="M4 9H64V45H4Z"/><path d="M4 44L28 23H40L64 44"/>

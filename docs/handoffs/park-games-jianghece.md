@@ -1,5 +1,15 @@
 # 知了游乐园二期升级（7款游戏、个人档案单多选、几何靶场、24色细腻拼豆与12兔图鉴）
 
+## 本地 dev 合并复核
+
+- Codex 已将本地 `dev` 从与 `gitee/dev` 一致的 `c7f6570` 快进到 `gitee/feat/park-games-jianghece` 的 `2f51b83`。共 3 个提交，只涉及 `stars/liaoliao/games.js`、`stars/liaoliao/games.css` 和本文件。无冲突，未额外修改游戏代码或页面参数。
+- 最终版本为 **6 个座舱、7 种玩法**。几何靶场与哄睡共用一个座舱。下方原记录中提及的 7 座舱为早期方案。
+- `node --check stars/liaoliao/games.js`、`node --test tests/guides.test.mjs`、`node dev/home-wanjac/check-media.cjs` 和 `git diff --check gitee/dev HEAD` 均通过。3000 端口预览响应头为 `snapshot`，页面引用的 71 个本地 JS 和 CSS 文件均与磁盘一致。
+- 内置浏览器在 1280 和 390 像素宽度下检查了大厅入口。验证了草莓接接乐开局与返回、翻牌配对计数和写真模式、旧链接 `?play=sleep` 与靶场切换、七题结算和多选判分，检查了拼豆画板选项与 12 兔图鉴。未测实体手机触控、全部游戏通关及线上环境。
+- 本次未推送、未创建 PR、未发布。下一步由维护者核对远端分支和已有 PR，按团队流程将 `feat/park-games-jianghece` 合入 Gitee 的 `dev`。
+
+## 江河策原始交接
+
 - **状态**：已完成（等待审阅合并至 `dev`）
 - **当前负责人、下一位、任务分支**：负责人 `江河策 (jianghece)`；下一位 `团队维护者 / 接力成员`；任务分支 `feat/park-games-jianghece`（基于最新 `origin/dev` `c7f6570`）
 - **目标和完成标准**：

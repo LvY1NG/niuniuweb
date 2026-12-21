@@ -42,7 +42,7 @@ window.BangbangWorks = (() => {
     // 只列出真有内容的平台，以后来了抖音、虎牙的切片会自己出现
     const has = Object.keys(plats).filter(p => p === plat || all.some(c => c.platform === p));
     const stickers = arr(data.stickers);
-    return `<section class="c-page">${heading('名场面', `<a class="m-link" href="#/submit?kind=clip">投一条切片${arrow}</a>`)}
+    return `<section class="c-page">${heading('一鸣惊了', `<a class="m-link" href="#/submit?kind=clip">投一条切片${arrow}</a>`)}
         ${has.length>1 ? `<div class="a-pills c-pills">${pill('data-sm-cplat', 'all', plat === 'all', '全部')}${has.map(p => pill('data-sm-cplat', p, plat === p, plats[p])).join('')}</div>` : ''}
         <div class="c-list">${list.length?collection(list):empty(["还没有切片"],"#/submit?kind=clip","投稿")}</div></section>
       <section class="a-sec" id="smStickersSec">${heading('表情包', `<a class="m-link" href="#/submit?kind=sticker">投一张表情包${arrow}</a>`)}
@@ -68,7 +68,7 @@ window.BangbangWorks = (() => {
   function gallery(data, ui) {
     cols = columns();
     const all = works(data, 'all'), list = works(data, ui.galFilter);
-    return `<div class="g-page"><div class="m-head rise"><h2 class="m-h2">写真集${BangbangPages.scribble}</h2><button id="keptOnly" hidden></button><a class="m-link" href="#/submit?kind=gallery">投一张写真${arrow}</a></div>
+    return `<div class="g-page"><div class="m-head rise"><h2 class="m-h2">一眼万了${BangbangPages.scribble}</h2><button id="keptOnly" hidden></button><a class="m-link" href="#/submit?kind=gallery">投一张写真${arrow}</a></div>
       ${Folio89.album()}
       <section class="a-sec" ${all.length?"":"hidden"}>${heading('水友作品', all.length ? '<p>壁纸、写真和二创</p>' : '')}
         <div class="g-works">${all.length ? `<div class="a-pills">${Object.keys(filters).map(f => pill('data-sm-gfilt', f, ui.galFilter === f, filters[f])).join('')}</div>` : ''}
@@ -84,8 +84,8 @@ window.BangbangWorks = (() => {
   // ================= 投稿 =================
   const svg = d => `<svg viewBox="0 0 48 48" aria-hidden="true">${d}</svg>`;
   const kinds = {
-    clip: {name: '名场面', line: '贴个视频链接就行', done: ['#/clips', '名场面'], icon: svg('<rect class="f" x="6" y="11" width="36" height="26" rx="4"/><path class="k" d="M20.5 18v12L31 24z"/>')},
-    gallery: {name: '写真', line: '壁纸、美图、二创', done: ['#/gallery', '写真集'], icon: svg('<path class="f" d="M8 8h32v33H8z"/><path d="M12 12h24v20H12z"/><path class="k" d="M12 32l8-10 6 7 4-4 6 7z"/><circle cx="30" cy="18" r="2.4"/>')},
+    clip: {name: '直播切片', line: '贴个视频链接就行', done: ['#/clips', '一鸣惊了'], icon: svg('<rect class="f" x="6" y="11" width="36" height="26" rx="4"/><path class="k" d="M20.5 18v12L31 24z"/>')},
+    gallery: {name: '写真', line: '壁纸、美图、二创', done: ['#/gallery', '一眼万了'], icon: svg('<path class="f" d="M8 8h32v33H8z"/><path d="M12 12h24v20H12z"/><path class="k" d="M12 32l8-10 6 7 4-4 6 7z"/><circle cx="30" cy="18" r="2.4"/>')},
     sticker: {name: '表情包', line: '好玩的都丢过来', done: ['#/clips', '表情包'], icon: svg('<circle class="f" cx="24" cy="24" r="17"/><path d="M15 21c1-2 4-2 5 0M28 21c1-2 4-2 5 0"/><path class="k" d="M15 28c3 8 15 8 18 0z"/>')},
     meme: {name: '新梗', line: '给梗百科添一条', done: ['#/archive', '梗百科'], icon: svg('<path class="f" d="M7 10h34v23H24l-9 8v-8H7z"/><path d="M15 18h18M15 25h11"/>')}
   };
@@ -106,7 +106,7 @@ window.BangbangWorks = (() => {
   };
   function submit(data, ui) {
     const kind = kinds[ui.submitKind] ? ui.submitKind : '';
-    return `<section class="s-page">${heading('投稿', '')}
+    return `<section class="s-page">${heading('万千知语', '')}
       <div class="s-kinds">${Object.entries(kinds).map(([k, x], i) => `<button type="button" class="s-kind rise${k === kind ? ' is-on' : ''}" style="--i:${i}" aria-pressed="${k === kind}" data-sm-skind="${k}">${x.icon}<b>${x.name}</b></button>`).join('')}</div>
       <div class="s-body">${kind ? `<form class="s-form rise" id="smSubmitForm" data-sm-kind="${kind}">${forms[kind]}
         <p class="s-hint" id="sHint" role="status"></p>
@@ -156,7 +156,7 @@ window.BangbangWorks = (() => {
     form.addEventListener('reset', () => {
       clear();
       const [href, name] = kinds[kind].done;
-      hint.innerHTML = `已经放进${name}了 <a class="m-link" href="${href}">去看看${arrow}</a>`;
+      hint.innerHTML = `已收录到「${name}」 <a class="m-link" href="${href}">去看看${arrow}</a>`;
     });
   }
 

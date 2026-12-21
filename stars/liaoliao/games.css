@@ -7,10 +7,7 @@
 }
 
 .lg-sfx-btn,
-.lg-chip,
 .lg-tab,
-.lg-tool-btn,
-.lg-tpl-btn,
 .lg-diff-btn {
   display: inline-flex;
   align-items: center;
@@ -27,10 +24,7 @@
 }
 
 .lg-sfx-btn:hover,
-.lg-chip:hover,
 .lg-tab:hover,
-.lg-tool-btn:hover,
-.lg-tpl-btn:hover,
 .lg-diff-btn:hover {
   border-color: var(--accent);
   color: var(--accent);
@@ -38,8 +32,6 @@
 
 .lg-sfx-btn[aria-pressed="true"],
 .lg-tab.active,
-.lg-tool-btn.active,
-.lg-tpl-btn.active,
 .lg-diff-btn.active {
   background: var(--accent);
   color: #fffefa;
@@ -107,44 +99,6 @@
   line-height: 1.55;
 }
 
-/* ==================== 1. 了了拼豆工坊 Pro ==================== */
-.lg-beads-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(280px, 0.85fr);
-  gap: 22px;
-  align-items: start;
-}
-
-.lg-beads-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 14px;
-}
-
-.lg-beads-head h3 {
-  margin: 0;
-  font: 700 20px/1.35 var(--serif);
-}
-
-.lg-beads-head p {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--muted);
-}
-
-.lg-progress {
-  min-width: 165px;
-  font-size: 13px;
-  color: var(--muted);
-}
-
-.lg-progress strong {
-  color: var(--accent);
-}
-
 .lg-progress-track {
   height: 7px;
   border-radius: 999px;
@@ -161,218 +115,7 @@
   transition: width 0.2s ease;
 }
 
-.lg-canvas-box {
-  position: relative;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  padding: 12px;
-  border-radius: 12px;
-  background: var(--wash);
-  border: 1px solid var(--line);
-  margin-bottom: 14px;
-}
-
-.lg-bead-canvas {
-  width: 100%;
-  max-width: 480px;
-  aspect-ratio: 1 / 1;
-  border-radius: 8px;
-  background: #f5f2ec;
-  cursor: crosshair !important;
-  touch-action: none;
-  display: block;
-}
-
-.lg-iron-mask {
-  position: absolute;
-  inset: 0;
-  border-radius: 12px;
-  background: radial-gradient(circle, rgba(255, 228, 186, 0.52), rgba(72, 46, 40, 0.22));
-  display: grid;
-  place-items: center;
-  backdrop-filter: blur(2px);
-}
-
-.lg-iron-badge {
-  background: #fffefa;
-  color: var(--accent);
-  padding: 10px 20px;
-  border-radius: 999px;
-  font-weight: 700;
-  box-shadow: 0 6px 20px #47201322;
-}
-
-.lg-side-sec {
-  padding-bottom: 14px;
-  margin-bottom: 14px;
-  border-bottom: 1px dashed var(--line);
-}
-
-.lg-side-sec:last-child {
-  border-bottom: 0;
-  margin-bottom: 0;
-  padding-bottom: 0;
-}
-
-.lg-side-sec h4 {
-  margin: 0 0 10px;
-  font-size: 14px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-
-.lg-tpl-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
-  margin-bottom: 10px;
-}
-
-.lg-tpl-btn {
-  border-radius: 8px;
-  padding: 7px 9px;
-  font-size: 12.5px;
-  justify-content: flex-start;
-  text-align: left;
-}
-
-.lg-photo-picks {
-  display: flex;
-  gap: 7px;
-  overflow-x: auto;
-  padding: 4px 0 6px;
-  margin-bottom: 8px;
-}
-
-.lg-photo-pick {
-  flex: none;
-  width: 48px;
-  height: 48px;
-  border-radius: 8px;
-  overflow: hidden;
-  border: 2px solid var(--line);
-  padding: 0;
-  background: var(--wash);
-}
-
-.lg-photo-pick:hover {
-  border-color: var(--accent);
-  transform: translateY(-2px);
-}
-
-.lg-photo-pick img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.lg-upload-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.lg-upload-label {
-  flex: 1;
-  min-width: 150px;
-  text-align: center;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: #fffefa;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.lg-size-select {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 7px 10px;
-  background: #fffefa;
-  font-size: 13px;
-}
-
-.lg-tools-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  margin-bottom: 10px;
-}
-
-.lg-tool-btn {
-  border-radius: 8px;
-  padding: 6px 6px;
-  font-size: 12.5px;
-}
-
-.lg-slider-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.lg-palette {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 7px;
-}
-
-.lg-swatch {
-  border: 2px solid transparent;
-  border-radius: 9px;
-  padding: 6px 3px;
-  background: var(--wash);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.lg-swatch.active {
-  border-color: var(--accent);
-  background: var(--sm-accent-soft);
-  color: var(--ink);
-  font-weight: 700;
-}
-
-.lg-bead-dot {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  position: relative;
-  box-shadow: inset 0 0 0 4px rgba(255, 255, 255, 0.22), 0 1px 4px rgba(0, 0, 0, 0.18);
-}
-
-.lg-bead-dot::after {
-  content: "";
-  position: absolute;
-  inset: 6px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.45);
-}
-
-.lg-usage {
-  margin-top: 10px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--wash);
-  border: 1px dashed var(--line);
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.55;
-}
-
-/* ==================== 2. 四季抽兔签 & 8 兔图鉴 ==================== */
+/* ==================== 四季抽兔签 & 12 兔图鉴 ==================== */
 .lg-fortune-layout {
   display: grid;
   grid-template-columns: minmax(220px, 0.72fr) minmax(0, 1.28fr);
@@ -509,7 +252,7 @@
   border-color: var(--accent);
 }
 
-/* ==================== 3. 哄了了早睡大作战 ==================== */
+/* ==================== 哄了了早睡大作战 ==================== */
 .lg-sleep-top {
   display: flex;
   justify-content: space-between;
@@ -594,7 +337,7 @@
   white-space: nowrap;
 }
 
-/* ==================== 4. CS2 护肝急停靶场 ==================== */
+/* ==================== CS2 护肝急停靶场 ==================== */
 .lg-aim-top {
   display: flex;
   justify-content: space-between;
@@ -742,7 +485,7 @@
   font-size: 12px;
 }
 
-/* ==================== 5. 老 i 了浓度测试 ==================== */
+/* ==================== 老 i 了浓度测试 ==================== */
 .lg-quiz-wrap {
   max-width: 740px;
   margin: 0 auto;
@@ -798,7 +541,6 @@
 }
 
 @media (max-width: 900px) {
-  .lg-beads-grid,
   .lg-fortune-layout {
     grid-template-columns: 1fr;
   }
@@ -1006,6 +748,7 @@
 .lg-badges-title { border-bottom:1px dashed #ffe3ac70; padding-bottom:11px; display:flex; align-items:baseline; justify-content:space-between; font:600 17px var(--serif); letter-spacing:.12em; margin-bottom:12px }
 .lg-badges-list { display:grid; grid-template-columns:1fr 1fr; gap:8px 4px; font-size:13px; line-height:1.6 }
 .lg-medal { opacity:.82; filter:grayscale(1); color:#fff6ec }
+.lg-medal:last-child:nth-child(odd) { grid-column:1 / -1; justify-self:center }
 .lg-medal.unlocked { color:var(--light); opacity:1; filter:drop-shadow(0 0 6px #ffce6440) }
 .park-bar { display:flex; gap:22px; align-items:center; padding:20px 155px 20px 22px; min-height:78px; color:var(--light); background:var(--sky); border-radius:14px }
 .park-bar a { color:inherit; font-size:14px; text-decoration:none }
@@ -1013,9 +756,6 @@
 #games .park-bar h2 { font-size:clamp(18px,2vw,28px); color:#fff3d8 }
 #games h2:focus { outline:none }
 #games .lg-tabs { display:none }
-#games .lg-photo-picks { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)) }
-#games .lg-photo-pick { width:100%; height:auto; aspect-ratio:1 }
-#games .lg-photo-pick img { pointer-events:none }
 #games .lg-pane { color:var(--ink) }
 #games .lg-pane .lg-kicker { display:block; font:600 12px/1.4 Georgia,serif; color:var(--accent); letter-spacing:.16em; margin-bottom:4px }
 #games .lg-pane .btn {
@@ -1024,7 +764,7 @@
 }
 #games .lg-pane .btn.primary { background:var(--accent); color:var(--paper) }
 #games .lg-pane .btn:hover { filter:brightness(1.09) }
-#games .lg-beads-grid>*,#games .lg-fortune-layout>* { min-width:0 }
+#games .lg-fortune-layout>* { min-width:0 }
 #games .lg-aim-arena button.lg-target { cursor:crosshair!important }
 @media (max-width:860px) {
   #games:has(.park-lobby:not([hidden])) { padding-bottom:0 }
@@ -1058,7 +798,7 @@
   .lg-badges-bar { position:relative; left:auto; top:auto; translate:none; margin:18px auto 0; width:min(94%,400px); padding:16px }
   .lg-badges-list { font-size:12px }
   #games .lg-tabs { display:flex; justify-content:center; gap:7px; width:min(96%,465px); flex-wrap:wrap; z-index:1 }
-  #games .lg-tab { font-size:12px; padding:7px 9px; color:#ffebc8; border-color:#ffe4a559; background:#181329b3; text-decoration:none }
+  #games .lg-tab { flex:0 0 calc((100% - 14px) / 3); min-height:40px; font-size:13px; padding:7px 4px; color:#ffebc8; border-color:#ffe4a559; background:#181329b3; text-decoration:none }
   #games .lg-sfx-btn { right:15px; top:14px; padding:4px 10px; min-height:32px; font-size:12px }
   .park-bar { padding:18px 15px 14px; gap:12px; align-items:start; flex-direction:column }
   #games .lg-panel { padding:12px }
@@ -1066,31 +806,6 @@
 @media(prefers-reduced-motion:reduce) {
   #games .park-lobby *,#games .park-lobby *::before,#games .park-lobby *::after { animation:none; transition:none }
   #games .fair-runner { animation:fair-gallop 6s linear var(--phase) infinite paused }
-}
-
-
-/* ============================================================
-   知了游乐园 Round 2 升级样式：
-   7 座舱摩天轮微调、24色豆仓与自由画板尺码、12兔图鉴、
-   多形状几何靶标、多选题徽标、草莓接接乐与胶片翻翻乐
-   ============================================================ */
-
-/* 6 座舱每 60° 对称排布，大气不拥挤 */
-.park-wheel-6 .park-cabin {
-  width: 24.5%;
-  font-size: clamp(12.5px, 1.15vw, 16px);
-}
-.park-wheel-6 .park-cabin svg {
-  width: 56%;
-}
-@media (max-width: 860px) {
-  .park-wheel-6 .park-cabin {
-    width: 26.5%;
-    font-size: clamp(11px, 3vw, 14px);
-  }
-  .park-wheel-6 .park-cabin svg {
-    width: 58%;
-  }
 }
 
 /* 靶场 / 哄睡二合一模式切换条 */
@@ -1126,47 +841,6 @@
   box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
-/* 拼豆 24 色豆仓 + 空白板尺码条 */
-.lg-board-sizes {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-
-.lg-size-chip {
-  border: 1px solid var(--line);
-  background: var(--wash);
-  color: var(--ink);
-  border-radius: 999px;
-  padding: 4px 10px;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.lg-size-chip:hover,
-.lg-size-chip.active {
-  background: var(--accent);
-  color: #fffefa;
-  border-color: var(--accent);
-}
-
-.lg-palette-24 {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 5px;
-}
-
-.lg-palette-24 .lg-swatch {
-  padding: 4px 2px;
-  font-size: 10px;
-}
-
-.lg-palette-24 .lg-bead-dot {
-  width: 20px;
-  height: 20px;
-}
-
 /* 12 兔图鉴网格 */
 .lg-dex-12 {
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -1181,9 +855,6 @@
 @media (max-width: 520px) {
   .lg-dex-12 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .lg-palette-24 {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
@@ -1257,16 +928,27 @@
   font-weight: 700;
 }
 
-/* 6. 草莓晴天接接乐 */
+/* 草莓晴天接接乐 */
 .lg-berry-wrap {
   position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   border-radius: 14px;
   overflow: hidden;
   border: 1px solid var(--line);
   background: #e6f3fb;
 }
 
+/* 说明与画布叠在同一格，窄屏由说明撑高，开局后恢复画布比例。 */
+.lg-berry-wrap .lg-overlay {
+  position: relative;
+  grid-area: 1 / 1;
+}
+
 .lg-berry-canvas {
+  grid-area: 1 / 1;
+  align-self: center;
+  min-width: 0;
   display: block;
   width: 100%;
   height: auto;
@@ -1275,7 +957,7 @@
   cursor: ew-resize !important;
 }
 
-/* 7. 白月光胶片翻翻乐 */
+/* 白月光胶片翻翻乐 */
 .lg-mem-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

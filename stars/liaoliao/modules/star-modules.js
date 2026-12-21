@@ -540,7 +540,7 @@
           var j = await r.json();
           if (!r.ok) throw new Error(j.error || '提交失败');
           wf.reset();
-          ctx.toast(j.message || '便签已发布，已立刻钉上应援墙！');
+          ctx.toast(j.message || '留言已发布到「知了成林」');
           refreshStarData();
         } catch (err) { ctx.toast(err.message); }
         return;

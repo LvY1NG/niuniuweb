@@ -73,7 +73,7 @@
   const weather = stage.querySelector('.weather');
   const light = stage.querySelector('.film-light');
   const greeting = stage.querySelector('.greeting');
-  const figure = stage.querySelector('figure');
+  const hero = stage.querySelector('#glow85') || stage;
   let frame = 0, pointer = null, visible = true, px, py;
   // 只在入场和切景期间短时采样。迟滞区间避免临界帧率下频繁开关。
   let sampling = false;
@@ -138,7 +138,7 @@
     if (!visible) reset();
     else sampleMotion();
   });
-  observer.observe(figure);
+  observer.observe(hero);
 
   new MutationObserver(() => {
     reset();

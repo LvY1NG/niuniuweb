@@ -108,7 +108,7 @@ window.BangbangArchive=(()=>{
     <section class="spread87">
       <button class="photo87" type="button" aria-label="树下的了了"><img src="${dir}portrait87.webp" alt="树下的了了" fetchpriority="high" width="1440" height="1920"></button>
       <div class="identity87">
-        <h2 aria-label="认识了了"><span>认识</span>${mark.outerHTML}<b>知了</b></h2>
+        <h2 aria-label="了如指掌"><span>了如指掌</span>${mark.outerHTML}<b>知了</b></h2>
         <div class="by87">虎牙户外主播 <i>✦</i> <a href="https://nncm.top/data#/room/${room}" target="_blank" rel="noopener noreferrer">${esc(s.room_id)} ↗</a></div>
         <p>了了会唱歌，也会跳中国舞。来佛山面试时，她还在读大四。聊起户外徒步，她记得自己上次一爬就是四个小时。</p>
       </div>
