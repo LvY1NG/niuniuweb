@@ -1075,22 +1075,55 @@
    多形状几何靶标、多选题徽标、草莓接接乐与胶片翻翻乐
    ============================================================ */
 
-/* 7 座舱均匀排布不拥挤 */
-.park-wheel-7 .park-cabin {
-  width: 22.5%;
-  font-size: clamp(12px, 1.08vw, 15.5px);
+/* 6 座舱每 60° 对称排布，大气不拥挤 */
+.park-wheel-6 .park-cabin {
+  width: 24.5%;
+  font-size: clamp(12.5px, 1.15vw, 16px);
 }
-.park-wheel-7 .park-cabin svg {
-  width: 54%;
+.park-wheel-6 .park-cabin svg {
+  width: 56%;
 }
 @media (max-width: 860px) {
-  .park-wheel-7 .park-cabin {
-    width: 24.5%;
-    font-size: clamp(10.5px, 2.8vw, 13.5px);
+  .park-wheel-6 .park-cabin {
+    width: 26.5%;
+    font-size: clamp(11px, 3vw, 14px);
   }
-  .park-wheel-7 .park-cabin svg {
-    width: 56%;
+  .park-wheel-6 .park-cabin svg {
+    width: 58%;
   }
+}
+
+/* 靶场 / 哄睡二合一模式切换条 */
+.lg-mode-switch {
+  display: inline-flex;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 999px;
+  background: var(--wash);
+  border: 1px solid var(--line);
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+
+.lg-mode-btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 8px 18px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--muted);
+  background: transparent;
+  transition: background 0.2s, color 0.2s, box-shadow 0.2s;
+}
+
+.lg-mode-btn:hover {
+  color: var(--accent);
+}
+
+.lg-mode-btn.active {
+  background: var(--accent);
+  color: #fffefa;
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 /* 拼豆 24 色豆仓 + 空白板尺码条 */

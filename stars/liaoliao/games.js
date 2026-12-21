@@ -77,8 +77,14 @@
   let activeRoot = null;
   let activeCtx = null;
   let activeTab = null;
+  let aimSubMode = 'range'; // 'range' | 'sleep'
   let scenery = null;
-  const playing = (id) => activeTab === id && !document.hidden;
+  const playing = (id) => {
+    if (document.hidden) return false;
+    if (id === 'aim') return activeTab === 'aim' && aimSubMode === 'range';
+    if (id === 'sleep') return activeTab === 'aim' && aimSubMode === 'sleep';
+    return activeTab === id;
+  };
   const cleanups = [];
 
   function registerCleanup(fn) { cleanups.push(fn); }
@@ -380,20 +386,19 @@
     { q: '在站内点击页面空白处蹦出的可爱小彩蛋图标是什么？', options: ['小口水巾', '小足球', '小平底锅', '小闹钟'], answers: [0], multi: false, explain: '呼应粉丝热梗“口水流流了，楼下卖口水巾都开法拉利啦”！' }
   ];
 
-  // -------------------- 摩天轮 7 座舱定义（自动均匀排布在轮缘上） --------------------
+  // -------------------- 摩天轮 6 座舱定义（靶场与哄睡二合一，6座舱每60°对称排布） --------------------
   const rides = [
     ['beads', '拼豆工坊', '拼豆工坊 Pro', '#e29577', 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'],
     ['fortune', '抽兔签', '四季抽兔签 · 12兔图鉴', '#dfa2af', 'M7 10C2 0 9-2 11 9h2c2-11 9-9 4 1 8 5 3 12-5 12S-1 15 7 10ZM9 14v1m6-1v1m-4 2 1 1 1-1'],
-    ['sleep', '哄她早睡', '哄了了早睡大作战', '#aa9dd9', 'M20 15A9 9 0 1 1 9 3a9 9 0 0 0 11 12ZM17 2v7m-3-3h6'],
-    ['aim', '几何靶场', 'CS2 几何急停靶场', '#89c1c3', 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 1v6m0 10v6M1 12h6m10 0h6M10 12h4m-2-2v4'],
+    ['aim', '靶场 · 哄睡', 'CS2 靶场 · 哄睡双模式', '#89c1c3', 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 1v6m0 10v6M1 12h6m10 0h6M10 12h4m-2-2v4'],
     ['quiz', '浓度测试', '老 i 了浓度测试（随机7题）', '#e7bc65', 'M1 9l11-6 11 6-11 6zM5 12v5q7 5 14 0v-5m3-2v7'],
     ['berry', '草莓接接乐', '🍓 草莓晴天接接乐', '#eb8899', 'M12 4c5 0 8 5 5 11-2 4-5 6-5 6s-3-2-5-6C4 9 7 4 12 4ZM9 4l3 3 3-3'],
     ['memory', '胶片翻翻乐', '🎞️ 白月光胶片翻翻乐', '#7fb3d5', 'M4 5h16v14H4ZM8 5v14M16 5v14M4 9h4M16 9h4M4 15h4M16 15h4']
   ];
 
   function renderWheel() {
-    const spokes = Array.from({ length: 21 }, (_, i) => `
-      <g transform="rotate(${(360 / 21) * i} 250 235)">
+    const spokes = Array.from({ length: 24 }, (_, i) => `
+      <g transform="rotate(${15 * i} 250 235)">
         <path d="M250 65V209M250 65l46 21-46-1-46 1Z" opacity=".58"/>
         <circle cx="250" cy="65" r="3" fill="currentColor"/>
       </g>`).join('');
@@ -411,7 +416,7 @@
           <path transform="translate(32 34) scale(.83)" d="${icon}" fill="none" stroke="#523c39" stroke-width="2.2"/>
         </svg><span>${esc(name)}</span></a>`;
     }).join('');
-    return `<div class="park-wheel park-wheel-7">
+    return `<div class="park-wheel park-wheel-6">
       <svg id="fair-rim" class="park-frame" viewBox="0 0 500 500" aria-hidden="true" stroke="currentColor" fill="none">
         <path d="M250 218 160 465h20l70-191 70 191h20Z" fill="#372a42" stroke-width="3"/>
         <path d="m169 462 81-224 81 224M213 379h74M202 410h96M181 451h138" stroke-width="2"/>
@@ -443,7 +448,7 @@
           <div class="park-intro">
             <span class="lg-kicker">✦　LIAOLIAO ARCADE　✦</span>
             <h2 tabindex="-1">知了游乐园</h2>
-            <p>7 节主题座舱已就绪，选一个开始玩吧</p>
+            <p>6 节主题座舱已就绪，选一个开始玩吧</p>
           </div>
           ${renderWheel()}
           <div class="lg-tabs" aria-label="游戏列表">
@@ -563,61 +568,67 @@
           </div>
         </div>
 
-        <!-- 3. 哄了了早睡大作战 -->
-        <div class="lg-panel lg-pane" id="lg-pane-sleep">
-          <div class="lg-sleep-top">
-            <div>
-              <h3 style="margin:0 0 4px;font-family:var(--serif)">🛏️ 哄了了早睡大作战（45秒护肝）</h3>
-              <p class="lg-tip" style="margin:0">点击 🥛热牛奶 / 🌙拉窗帘 / 🎵雨水一盒 / 🍓草莓抱枕 攒满 100% 困意，随手关掉 💻熬夜弹窗，别点 ☕冰美式！</p>
-            </div>
-            <div class="lg-sleep-meter">
-              <div style="display:flex;justify-content:space-between;font-size:13px;">
-                <span>困意值 <strong id="lgSleepPct" style="color:var(--accent)">20%</strong></span>
-                <span>剩余时间 <strong id="lgSleepTime">45s</strong></span>
-              </div>
-              <div class="lg-progress-track"><div class="lg-progress-fill" id="lgSleepBar" style="width:20%"></div></div>
-            </div>
-          </div>
-          <div class="lg-sleep-arena" id="lgSleepArena">
-            <div class="lg-sleep-character" id="lgSleepChar">
-              <div class="lg-sleep-status-bubble" id="lgSleepBubble">还不想睡，再和 i 了聊五分钟~</div>
-              <div id="lgSleepSvgHost">${buildRabbitSvg('moonlight', 102)}</div>
-            </div>
-            <div class="lg-overlay" id="lgSleepOverlay">
-              <h4 id="lgSleepEndTitle">bb 我只求你好好睡觉！</h4>
-              <p id="lgSleepEndDesc">帮熬夜开播的小兔了了凑满 100% 困意，成功哄睡即可解锁「护肝哄睡师」勋章！</p>
-              <button type="button" class="btn primary" id="lgSleepStartBtn" style="min-height:44px;font-size:15px;">🌙 开始哄睡挑战</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- 4. CS2 几何急停靶场 -->
+        <!-- 3. 二合一：CS2 几何急停靶场 & 哄了了早睡大作战（内置双模式切换） -->
         <div class="lg-panel lg-pane" id="lg-pane-aim">
-          <div class="lg-aim-top">
-            <div>
-              <h3 style="margin:0 0 4px;font-family:var(--serif)">🎯 CS2 几何急停靶场</h3>
-              <p class="lg-tip" style="margin:0">不同物品对应不同几何靶标：●圆(草莓/牛奶)、▲三角(秋叶/晴天)、★星形(白月光/猫兔)、◆菱形(瞬间传送+30)，避开红警报 ⏰熬夜！</p>
+          <div class="lg-mode-switch" id="lgAimModeSwitch" role="tablist" aria-label="靶场与哄睡模式切换">
+            <button type="button" class="lg-mode-btn active" data-aim-sub="range" role="tab" aria-selected="true">🎯 几何急停靶场</button>
+            <button type="button" class="lg-mode-btn" data-aim-sub="sleep" role="tab" aria-selected="false">🛏️ 哄了了早睡大作战</button>
+          </div>
+
+          <div id="lgAimSubRange">
+            <div class="lg-aim-top">
+              <div>
+                <h3 style="margin:0 0 4px;font-family:var(--serif)">🎯 CS2 几何急停靶场</h3>
+                <p class="lg-tip" style="margin:0">不同物品对应不同几何靶标：●圆(草莓/牛奶)、▲三角(秋叶/晴天)、★星形(白月光/猫兔)、◆菱形(瞬间传送+30)，避开红警报 ⏰熬夜！</p>
+              </div>
+              <div class="lg-hud">
+                <div class="lg-stat"><span>倒计时</span><strong id="lgAimTime">30s</strong></div>
+                <div class="lg-stat"><span>得分</span><strong id="lgAimScore">0</strong></div>
+                <div class="lg-stat"><span>连击</span><strong id="lgAimCombo">x0</strong></div>
+                <div class="lg-stat"><span>命中率</span><strong id="lgAimAcc">100%</strong></div>
+              </div>
             </div>
-            <div class="lg-hud">
-              <div class="lg-stat"><span>倒计时</span><strong id="lgAimTime">30s</strong></div>
-              <div class="lg-stat"><span>得分</span><strong id="lgAimScore">0</strong></div>
-              <div class="lg-stat"><span>连击</span><strong id="lgAimCombo">x0</strong></div>
-              <div class="lg-stat"><span>命中率</span><strong id="lgAimAcc">100%</strong></div>
+            <div class="lg-btn-row" style="margin-bottom:12px" id="lgAimDiffs">
+              <button type="button" class="lg-diff-btn" data-diff="easy">🌿 休闲养生 (35s)</button>
+              <button type="button" class="lg-diff-btn active" data-diff="normal">🎯 标准排位 (30s)</button>
+              <button type="button" class="lg-diff-btn" data-diff="hard">🔥 牛牛魔王 (25s)</button>
+            </div>
+            <div class="lg-aim-arena" id="lgAimArena">
+              <div class="lg-overlay" id="lgAimOverlay">
+                <h4 id="lgAimTitle">准备好测试你的 i 了急停枪法了吗？</h4>
+                <p id="lgAimDesc">7 阶专属枪法称号等你挑战！单局拿到 300 分以上即可解锁「大地球枪男」勋章。</p>
+                <button type="button" class="btn primary" id="lgAimStartBtn" style="min-height:44px;font-size:15px;">🎯 开始急停点射</button>
+              </div>
+            </div>
+            <div class="lg-board" id="lgAimBoard"></div>
+          </div>
+
+          <div id="lgAimSubSleep" hidden>
+            <div class="lg-sleep-top">
+              <div>
+                <h3 style="margin:0 0 4px;font-family:var(--serif)">🛏️ 哄了了早睡大作战（45秒护肝）</h3>
+                <p class="lg-tip" style="margin:0">点击 🥛热牛奶 / 🌙拉窗帘 / 🎵雨水一盒 / 🍓草莓抱枕 攒满 100% 困意，随手关掉 💻熬夜弹窗，别点 ☕冰美式！</p>
+              </div>
+              <div class="lg-sleep-meter">
+                <div style="display:flex;justify-content:space-between;font-size:13px;">
+                  <span>困意值 <strong id="lgSleepPct" style="color:var(--accent)">20%</strong></span>
+                  <span>剩余时间 <strong id="lgSleepTime">45s</strong></span>
+                </div>
+                <div class="lg-progress-track"><div class="lg-progress-fill" id="lgSleepBar" style="width:20%"></div></div>
+              </div>
+            </div>
+            <div class="lg-sleep-arena" id="lgSleepArena">
+              <div class="lg-sleep-character" id="lgSleepChar">
+                <div class="lg-sleep-status-bubble" id="lgSleepBubble">还不想睡，再和 i 了聊五分钟~</div>
+                <div id="lgSleepSvgHost">${buildRabbitSvg('moonlight', 102)}</div>
+              </div>
+              <div class="lg-overlay" id="lgSleepOverlay">
+                <h4 id="lgSleepEndTitle">bb 我只求你好好睡觉！</h4>
+                <p id="lgSleepEndDesc">帮熬夜开播的小兔了了凑满 100% 困意，成功哄睡即可解锁「护肝哄睡师」勋章！</p>
+                <button type="button" class="btn primary" id="lgSleepStartBtn" style="min-height:44px;font-size:15px;">🌙 开始哄睡挑战</button>
+              </div>
             </div>
           </div>
-          <div class="lg-btn-row" style="margin-bottom:12px" id="lgAimDiffs">
-            <button type="button" class="lg-diff-btn" data-diff="easy">🌿 休闲养生 (35s)</button>
-            <button type="button" class="lg-diff-btn active" data-diff="normal">🎯 标准排位 (30s)</button>
-            <button type="button" class="lg-diff-btn" data-diff="hard">🔥 牛牛魔王 (25s)</button>
-          </div>
-          <div class="lg-aim-arena" id="lgAimArena">
-            <div class="lg-overlay" id="lgAimOverlay">
-              <h4 id="lgAimTitle">准备好测试你的 i 了急停枪法了吗？</h4>
-              <p id="lgAimDesc">7 阶专属枪法称号等你挑战！单局拿到 300 分以上即可解锁「大地球枪男」勋章。</p>
-              <button type="button" class="btn primary" id="lgAimStartBtn" style="min-height:44px;font-size:15px;">🎯 开始急停点射</button>
-            </div>
-          </div>
-          <div class="lg-board" id="lgAimBoard"></div>
         </div>
 
         <!-- 5. 老 i 了浓度测试（随机7题 · 单选+多选） -->
@@ -2215,11 +2226,29 @@
     activeCtx = null;
   }
 
+  function setAimSubMode(mode) {
+    aimSubMode = mode === 'sleep' ? 'sleep' : 'range';
+    if (!activeRoot) return;
+    const rangeBox = activeRoot.querySelector('#lgAimSubRange');
+    const sleepBox = activeRoot.querySelector('#lgAimSubSleep');
+    if (rangeBox) rangeBox.hidden = aimSubMode !== 'range';
+    if (sleepBox) sleepBox.hidden = aimSubMode !== 'sleep';
+    activeRoot.querySelectorAll('[data-aim-sub]').forEach((b) => {
+      const on = b.dataset.aimSub === aimSubMode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+  }
+
   function navigate() {
     if (!activeRoot) return;
-    const id = new URLSearchParams(location.hash.split('?')[1]).get('play');
+    const rawId = new URLSearchParams(location.hash.split('?')[1]).get('play');
+    // 兼容旧直达链接 ?play=sleep，自动进入二合一靶场舱并切到哄睡模式
+    const id = rawId === 'sleep' ? 'aim' : rawId;
     const ride = rides.find(([key]) => key === id);
     activeTab = ride?.[0] || null;
+    if (rawId === 'sleep') setAimSubMode('sleep');
+    else if (rawId === 'aim') setAimSubMode(aimSubMode);
     const lobby = activeRoot.querySelector('.park-lobby');
     const bar = activeRoot.querySelector('.park-bar');
     lobby.hidden = !!ride;
@@ -2252,6 +2281,14 @@
       if (sfxEnabled) SFX.pop(3);
     });
 
+    const aimSwitch = container.querySelector('#lgAimModeSwitch');
+    aimSwitch.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-aim-sub]');
+      if (!btn) return;
+      setAimSubMode(btn.dataset.aimSub);
+      SFX.pop(2);
+    });
+
     setupBeadStudio(container, activeCtx);
     setupFortune(container, activeCtx);
     setupSleepGame(container, activeCtx);
@@ -2259,6 +2296,7 @@
     setupQuiz(container, activeCtx);
     setupBerryGame(container, activeCtx);
     setupMemoryGame(container, activeCtx);
+    setAimSubMode('range');
     navigate();
   }
 
