@@ -87,6 +87,7 @@
   <link rel="stylesheet" href="/stars/liaoliao/guides.css?v=__V_CSS__">
   <link rel="stylesheet" href="/stars/liaoliao/games.css?v=__V_CSS__">
   <link rel="stylesheet" href="/stars/liaoliao/cursor.css?v=__V_CSS__">
+  <link rel="stylesheet" href="/stars/liaoliao/christmas.css?v=__V_CSS__">
 </head>
 <body>
   <dialog id="noel" aria-label="圣诞开场">
@@ -135,6 +136,7 @@
     <div id="home"><div id="glow85" data-id="0">
 <button class="shot85" aria-label="了了写真"><img alt="了了" draggable="false" fetchpriority="high"></button>
 <div class="light96" aria-hidden="true"><i></i><i></i><i></i></div><div class="wash85"></div><div class="dust85" aria-hidden="true"></div>
+<div class="winter" aria-hidden="true"></div>
 <div class="copy85"><h1 aria-label="了了"><div class="sig85"><svg viewBox="0 0 540 300">
 <path class="ink85" pathLength="1" d="M25 84 C-4 71 189 29 205 44 C219 59 110 113 98 119 C81 128 91 96 106 110 C139 142 96 257 55 231 C15 205 186 149 246 122"/>
 <path class="ink85 second" pathLength="1" d="M226 89 C255 73 410 36 422 51 Q436 63 317 129 C276 149 293 98 313 121 C351 169 280 291 244 250 C220 223 351 176 489 124"/>
@@ -160,15 +162,21 @@
   <span>游乐园</span>
 </a></div></div>
 <div class="memory"><span id="met"></span><span id="stay"></span></div><div class="switch85" role="group" aria-label="浮光">
-<svg class="thread96" viewBox="0 0 222 50" aria-hidden="true"><path d="M26 28Q111 4 196 28"/><path d="M66 16l2 3 4 1-4 1-2 4-1-4-4-1 4-1zM156 16l2 3 4 1-4 1-2 4-1-4-4-1 4-1z" fill="currentColor" stroke="none"/></svg>
+<svg class="thread96" viewBox="0 0 232 52" aria-hidden="true"><path d="M44 23l24-4m36-2h24m36 2 24 4"/><path d="M56 17l1 3 3 1-3 1-1 3-1-3-3-1 3-1zM116 13l1 3 3 1-3 1-1 3-1-3-3-1 3-1zM176 17l1 3 3 1-3 1-1 3-1-3-3-1 3-1z" fill="currentColor" stroke="none"/></svg>
 <button aria-label="回眸"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M18 5a13 13 0 1 0 13 16A12 12 0 0 1 18 5Z"/><path d="M26 4q0 6 6 7-6 1-6 7-1-6-6-7 5-1 6-7Z" fill="currentColor" stroke="none"/></svg></button>
 <button aria-label="青花与绿叶"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M8 24C4 9 21 11 29 4c0 16-3 27-18 23M5 32Q10 23 24 14M14 22l1-6m-1 6 7-1"/></svg></button>
 <button aria-label="暖灯"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M6 21Q7 6 18 5q11 1 12 16-12 3-24 0ZM18 22v8m-6 1 12-1M14 18q1-8 4-13m5 13q-1-8-5-13M27 22v6"/><circle cx="27" cy="29" r="1"/></svg></button>
+<button data-choice="christmas" aria-label="圣诞特辑" title="圣诞特辑">
+  <svg viewBox="0 0 36 36" aria-hidden="true">
+    <path d="m18 8-7 9 4-1-7 8 5-1-6 7q11-2 22 0l-6-7 5 1-7-8 4 1zM18 29v4m-7-10q7 2 13-3"/>
+    <path d="m18 1 1.4 3 3.3.4-2.4 2.2.7 3.3-3-1.7-3 1.7.7-3.3-2.4-2.2 3.3-.4Z" fill="currentColor" stroke="none"/>
+  </svg>
+</button>
 <b aria-hidden="true"><svg viewBox="0 0 58 52"><path d="M44 5C24-3 2 14 3 30s32 26 46 9q13-17 0-30M9 40q6 8 18 7"/></svg></b></div></div>
       <div class="film-light" aria-hidden="true"></div>
       <figure>
         <div class="scene">
-            <img class="portrait christmas" width="1078" height="1438" decoding="async" data-full="/stars/liaoliao/assets/hero-christmas.jpg" alt="了了的圣诞鹿角">
+            <img class="portrait christmas" width="1284" height="1712" decoding="async" data-full="/stars/liaoliao/assets/christmas-bunny.jpg" alt="戴圣诞兔耳的了了">
             <img class="portrait summer" width="1152" height="1536" decoding="async" data-full="/stars/liaoliao/assets/hero-summer.webp" alt="清晨树影 · 了了写真">
             <img class="portrait sea" width="1440" height="2133" decoding="async" data-full="/stars/liaoliao/assets/hero-sea.webp" alt="青花旗袍 · 了了写真">
             <img class="portrait sunset" width="1440" height="1920" decoding="async" data-full="/stars/liaoliao/assets/hero-sunset.webp" alt="夕阳与长发 · 了了写真">
@@ -177,7 +185,6 @@
             <div class="weather" aria-hidden="true"></div>
           </div>
       </figure>
-      <div class="winter" aria-hidden="true"></div>
       <div class="atmosphere" aria-hidden="true">
         <svg class="tide" viewBox="0 0 900 220" preserveAspectRatio="none">
           <defs><linearGradient id="tint"><stop stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
@@ -200,7 +207,6 @@
         <button data-choice="sea"><span>正午</span></button>
         <button data-choice="sunset"><span>黄昏</span></button>
         <button data-choice="night"><span>深夜</span></button>
-        <button data-choice="christmas"><span>圣诞</span></button>
       </div>
 
     </div>

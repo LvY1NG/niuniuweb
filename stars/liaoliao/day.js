@@ -3,13 +3,24 @@ const dayCycle = (() => {
   if (new URLSearchParams(location.search).get('motion') === 'full') {
     document.documentElement.dataset.previewMotion = 'full';
   }
-  const storageKey = 'liaoliao.dayMode';
+  const today = new Date();
+  const holiday = today.getMonth() === 11 && [24, 25].includes(today.getDate());
+  document.documentElement.classList.toggle('holiday', holiday);
+  // 节日内单独记住切换结果，节后恢复平时选中的封面。
+  const storageKey = holiday ? 'liaoliao.dayMode.christmas.' + today.getFullYear() : 'liaoliao.dayMode';
   const modes = ['auto', 'summer', 'sea', 'sunset', 'night', 'christmas'];
   // data-theme 供环境音、桌宠和天气使用；data-scene 驱动 scenes.css 里的颜色变量。
   const scenes = {summer: 'dawn', sea: 'noon', sunset: 'dusk', night: 'night', christmas: 'christmas'};
-  const portraits=[['photo-night-1','night','回眸','#ffe1ac'],['photo-noon-1','sea','青花与绿叶','#f6efc6'],['hero-night','sunset','暖灯','#f9d8c9']];
-  let mode='night';
+  const portraits = [
+    ['photo-night-1.webp', 'night', '回眸', '#ffe1ac'],
+    ['photo-noon-1.webp', 'sea', '青花与绿叶', '#f6efc6'],
+    ['hero-night.webp', 'sunset', '暖灯', '#f9d8c9'],
+    ['christmas-bunny.jpg', 'christmas', '圣诞特辑 · 兔耳了了', '#ffe3ac']
+  ];
+  const portraitSrc = portrait => '/stars/liaoliao/assets/' + portrait[0];
+  let mode = holiday ? 'christmas' : 'night';
   try{const saved=localStorage.getItem(storageKey);if(portraits.some(p=>p[1]===saved))mode=saved}catch{}
+  if (new URLSearchParams(location.search).get('theme') === 'christmas') mode = 'christmas';
   const currentPortrait=()=>portraits.find(p=>p[1]===mode)||portraits[0];
   function resolve() {return mode}
   function apply(key) {
@@ -56,14 +67,13 @@ const dayCycle = (() => {
     photo.rel = 'preload';
     photo.as = 'image';
     photo.fetchPriority = 'high';
-    photo.href = '/stars/liaoliao/assets/'+currentPortrait()[0]+'.webp';
+    photo.href = portraitSrc(currentPortrait());
     document.head.append(photo);
   }
   const dust = new Image();
   function warmChristmas() {
     if (!dust.src) dust.src = '/stars/liaoliao/assets/christmas-dust.webp?v=7';
   }
-  if (initial === 'christmas' && !matchMedia('(prefers-reduced-motion: reduce)').matches) warmChristmas();
   const pets = {summer:'E', sea:'C', sunset:'H', night:'D', christmas:'A'};
   const petKey = 'liaoliao.looks.v5';
   let petState = {};
@@ -81,7 +91,7 @@ const dayCycle = (() => {
   firstPet.src = petSource(chosen ? petState.mode : petState.mode==='auto'?pets[initial]:'G', petState.mini === true);
   return {
     dust, warmChristmas, pets, petKey, petState, firstPet, petSource,
-    portraits,currentPortrait,resolve,
+    portraits,portraitSrc,currentPortrait,resolve,
     apply,
     loadPhoto,
     get mode() { return mode; },

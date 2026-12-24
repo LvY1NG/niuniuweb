@@ -8,12 +8,8 @@
   const home = () => /^(#\/?(home)?)?$/.test(location.hash);
   const clamp = x => Math.max(0, Math.min(1, x));
   const {dust, warmChristmas} = dayCycle;
-  const trigger = document.querySelector('[data-choice=christmas]');
-  const warm = () => {
-    dayCycle.loadPhoto('christmas', true);
-    if (!reduce.matches) warmChristmas();
-  };
-  for (const type of ['pointerenter', 'focus', 'pointerdown']) trigger.addEventListener(type, warm);
+  const player = document.querySelector('.tree-player');
+  for (const type of ['pointerenter', 'focusin', 'pointerdown']) player.addEventListener(type, warmChristmas);
 
   const glow = document.createElement('canvas');
   glow.width = glow.height = 80;
@@ -381,7 +377,9 @@
       if (intro.open) finish();
       return;
     }
-    play(new URLSearchParams(location.search).get('intro'), false);
+    // 首页先展示写真。保留带 intro 参数的开场链接和页头的手动放映。
+    const params = new URLSearchParams(location.search);
+    if (params.has('intro')) play(params.get('intro'), false);
   }
   function play(color, keep) {
     if (!ctx || document.querySelector('dialog[open]')) return;
