@@ -2,6 +2,8 @@
 
 ## 当前起点
 
+- 当前开发版本见[主站同步记录](handoffs/upstream-dev-sync.md)。团队热更新使用 `npm run preview:liaoliao`，主站只读预览使用 `npm run preview`。以下为早期整合记录。
+
 - 团队开发请从 Gitee 的 `dev` 获取[浮光版整合记录](handoffs/dev-integration.md)对应的完整网站。
 
 - 了了分站后续以 `feat/home-wanjac` 的三主题浮光版为页面基准。保留原项目的共享模块与许可证。请先读[首页交接](handoffs/home-wanjac.md)、[账号、小课堂与光标整合记录](handoffs/wanjac-guides.md)、[浮光版复核记录](handoffs/wanjac-parity.md)、[知了游乐园接入记录](handoffs/wanjac-park.md)及[湖畔场景记录](handoffs/wanjac-scenery.md)。

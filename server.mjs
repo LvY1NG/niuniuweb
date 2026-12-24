@@ -1,3 +1,5 @@
+import { runAnalysis, AnalysisBusy } from './analysis-control.mjs';
+import { startMetrics, traceRequest, SnapshotCache, errorCode, observe } from './runtime.mjs';
 // 数据看板 HTTP API + 静态页面，默认仅绑定 127.0.0.1（可用 HOST 覆盖）
 // 环境变量: HOST（默认 127.0.0.1）、PORT（默认 3210）、DATABASE_URL（PostgreSQL 16）
 import crypto from 'node:crypto';
@@ -6,9 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDbPool, initPgSchema } from './db.mjs';
-import { computeExpRevenueMap, extractTopKeywords, getExpFullStartMs, VERIFICATION_CHAT_SQL_REGEX, isVerificationChat } from './rollup.mjs';
+import { loadRoomsConfig } from './config-loader.mjs';
+import { roomAudience, highlightSamples, computeExpRevenueMap, extractTopKeywords, getExpFullStartMs, VERIFICATION_CHAT_SQL_REGEX, isVerificationChat } from './rollup.mjs';
 import { createCosmosService } from './cosmos.mjs';
-import { createGuideHandler, postgresGuides } from './liaoliao-guides.mjs';
 import {
   aggregateConsumers,
   aggregateConsumerDetail,
@@ -28,9 +30,8 @@ const HOST = process.env.HOST || '127.0.0.1';
 const DATA_DIR = process.env.DATA_DIR || '/opt/niuniu-dev/data';
 const INDEX_HTML = path.join(__dirname, 'public', 'index.html');
 const ASSETS_DIR = path.join(__dirname, 'public', 'assets');
-const CONFIG_PATH = fs.existsSync(path.join(__dirname, 'config.json'))
-  ? path.join(__dirname, 'config.json')
-  : path.join(__dirname, 'config.example.json');
+const CONFIG_INFO = loadRoomsConfig({ appDir: __dirname, dataDir: DATA_DIR });
+const CONFIG_PATH = CONFIG_INFO.path;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
@@ -61,27 +62,24 @@ const VERIFY_SQL_NOT = 'is_verify = 0';
 const VERIFY_SQL_C_NOT = 'c.is_verify = 0';
 
 // ---------- 水友隐私屏蔽名单（10s 内存缓存 + 后台修改实时清空） ----------
-let _hiddenUidsCache = { set: new Set(), at: 0 };
+const hiddenCache = new SnapshotCache('hidden',1);
 async function getHiddenUidSet() {
-  const now = Date.now();
-  if (now - _hiddenUidsCache.at < 10000) return _hiddenUidsCache.set;
-  try {
-    const rows = await qAll('SELECT uid FROM hidden_uids');
-    _hiddenUidsCache = { set: new Set(rows.map((r) => String(r.uid))), at: now };
-  } catch {}
-  return _hiddenUidsCache.set;
+  return hiddenCache.get('uids',10000, async () =>
+    new Set((await qAll('SELECT uid FROM hidden_uids')).map(row => String(row.uid))));
 }
-let cacheEpoch = 1;
-function invalidatePrivacyCaches(opts = {}) {
-  _hiddenUidsCache = { set: new Set(), at: 0 };
-  if (opts.bumpEpoch !== false) {
-    cacheEpoch++;
-    apiCache.clear();
-    rawCache.clear();
+let privacyVersion = 0;
+function invalidatePrivacyCaches({ displayUid, cosmeticsOnly } = {}) {
+  if (cosmeticsOnly) {
+    apiCache.deletePrefix('cosmos_pulse:');
+    return;
   }
-  if (opts.clearConsumersBase) {
-    consumersBaseCache.clear();
+  privacyVersion++;
+  if (displayUid) {
+    apiCache.deletePrefix('cosmos_pulse:');
+    ledgerCache.deletePrefix('ledger:' + displayUid + ':');
+    return;
   }
+  for (const cache of [hiddenCache,apiCache,rawCache,ledgerCache,consumersBaseCache,overviewCache]) cache.clear();
 }
 function hasTable() { return true; }
 function hasGiftsPayIdCol() { return true; }
@@ -94,107 +92,25 @@ function log(msg) {
 }
 
 // ---------- 短 TTL + SWR 后台静默刷新响应缓存（并发去重防击穿，彻底消除过期瞬时抖动） ----------
-const apiCache = new Map();
-const apiInFlight = new Map();
-const API_CACHE_MAX = 180;
-function triggerCachedRefresh(key, ttlMs, staleMs, computeFn) {
-  let p = apiInFlight.get(key);
-  if (p) return p;
-  const startEpoch = cacheEpoch;
-  p = Promise.resolve()
-    .then(() => computeFn())
-    .then((value) => {
-      const payload = JSON.stringify(value);
-      if (startEpoch !== cacheEpoch) return payload;
-      const doneAt = Date.now();
-      if (apiCache.has(key)) apiCache.delete(key);
-      if (apiCache.size >= API_CACHE_MAX) {
-        const oldest = apiCache.keys().next().value;
-        apiCache.delete(oldest);
-      }
-      apiCache.set(key, { payload, exp: doneAt + ttlMs, staleUntil: doneAt + ttlMs + staleMs });
-      return payload;
-    })
-    .finally(() => {
-      apiInFlight.delete(key);
-    });
-  apiInFlight.set(key, p);
-  return p;
+const apiCache = new SnapshotCache('json',180);
+const rawCache = new SnapshotCache('analysis',180);
+function cachedJson(key, ttlMs, computeFn, stale = Math.max(ttlMs * 10, 300000)) {
+  return apiCache.get(key, ttlMs, async () => JSON.stringify(await computeFn()), { stale });
 }
-async function cachedJson(key, ttlMs, computeFn, staleMs = Math.max(ttlMs * 10, 300000)) {
-  const now = Date.now();
-  const hit = apiCache.get(key);
-  if (hit) {
-    if (hit.exp > now) {
-      apiCache.delete(key);
-      apiCache.set(key, hit);
-      return hit.payload;
-    }
-    if (hit.staleUntil > now) {
-      apiCache.delete(key);
-      apiCache.set(key, hit);
-      // 命中可复用旧缓存：立刻 1ms 返回，同时后台静默刷新（单飞去重）
-      triggerCachedRefresh(key, ttlMs, staleMs, computeFn).catch((e) => {
-        log(`[cache-swr] ${key} refresh failed: ${e && e.message || e}`);
-      });
-      return hit.payload;
-    }
-  }
-  return triggerCachedRefresh(key, ttlMs, staleMs, computeFn);
+function cachedRaw(key, ttlMs, computeFn, options) {
+  return rawCache.get(key, ttlMs, () => runAnalysis(computeFn,options), {
+    stale:Math.max(ttlMs * 10, 300000), graceMs: 200, sourceTime: value => value.generated_at,
+  });
 }
 
-// ---------- 原始聚合对象缓存（与 Viewer 身份及流水策略无关，按 Viewer 在内存投影） ----------
-const rawCache = new Map();
-const rawInFlight = new Map();
-const RAW_CACHE_MAX = 180;
-function triggerRawRefresh(key, ttlMs, staleMs, computeFn) {
-  let p = rawInFlight.get(key);
-  if (p) return p;
-  const startEpoch = cacheEpoch;
-  p = Promise.resolve()
-    .then(() => computeFn())
-    .then((val) => {
-      if (startEpoch !== cacheEpoch) return val;
-      const doneAt = Date.now();
-      if (rawCache.has(key)) rawCache.delete(key);
-      if (rawCache.size >= RAW_CACHE_MAX) {
-        const oldest = rawCache.keys().next().value;
-        rawCache.delete(oldest);
-      }
-      rawCache.set(key, { val, exp: doneAt + ttlMs, staleUntil: doneAt + ttlMs + staleMs });
-      return val;
-    })
-    .finally(() => {
-      rawInFlight.delete(key);
-    });
-  rawInFlight.set(key, p);
-  return p;
-}
-async function cachedRaw(key, ttlMs, computeFn, staleMs = Math.max(ttlMs * 10, 300000)) {
-  const now = Date.now();
-  const hit = rawCache.get(key);
-  if (hit) {
-    if (hit.exp > now) {
-      rawCache.delete(key);
-      rawCache.set(key, hit);
-      return hit.val;
-    }
-    if (hit.staleUntil > now) {
-      rawCache.delete(key);
-      rawCache.set(key, hit);
-      triggerRawRefresh(key, ttlMs, staleMs, computeFn).catch((e) => {
-        log(`[raw-swr] ${key} refresh failed: ${e && e.message || e}`);
-      });
-      return hit.val;
-    }
-  }
-  return triggerRawRefresh(key, ttlMs, staleMs, computeFn);
-}
+// ---------- 个人账本短缓存（按用户隔离 + 单飞去重，避免冲掉 rawCache 热点） ----------
+const ledgerCache = new SnapshotCache('ledger',120);
+const cachedLedger = (key,ttl,build) => ledgerCache.get(key,ttl,build);
 
 // ---------- 轻量单 IP 限流（防扫描器刷爆检索接口，容量上限 50000 防 OOM） ----------
 const rateBuckets = new Map();
 const RATE_BUCKETS_MAX = 50000;
-function checkRateLimit(ip, bucket, maxReq, windowMs) {
+function checkRateLimitInfo(ip, bucket, maxReq, windowMs) {
   const now = Date.now();
   const k = `${bucket}:${ip}`;
   let b = rateBuckets.get(k);
@@ -207,7 +123,12 @@ function checkRateLimit(ip, bucket, maxReq, windowMs) {
     rateBuckets.set(k, b);
   }
   b.count++;
-  return b.count <= maxReq;
+  const ok = b.count <= maxReq;
+  const retryAfterSec = ok ? 0 : Math.max(1, Math.ceil((b.resetAt - now) / 1000));
+  return { ok, retryAfterSec, remaining: Math.max(0, maxReq - b.count) };
+}
+function checkRateLimit(ip, bucket, maxReq, windowMs) {
+  return checkRateLimitInfo(ip, bucket, maxReq, windowMs).ok;
 }
 const rateCleanTimer = setInterval(() => {
   const now = Date.now();
@@ -380,7 +301,8 @@ async function getMeta(key) {
   try {
     const row = await qGet('SELECT value FROM meta WHERE key = ?', key);
     return row ? String(row.value ?? '') : '';
-  } catch {
+  } catch (err) {
+    if (err instanceof AnalysisBusy) throw err;
     return '';
   }
 }
@@ -406,27 +328,36 @@ function liveSecondsSql(roomFilter) {
           GROUP BY room_id`;
 }
 
-// ---------- config.json 阵营元数据热读取 ----------
-let cachedRosterMeta = { mtimeMs: 0, map: new Map() };
+// ---------- config.json 阵营元数据热读取（5s 节流 stat，避免热路径频繁同步读盘） ----------
+function buildRosterMetaMap(list) {
+  const map = new Map();
+  for (const item of Array.isArray(list) ? list : []) {
+    const rid = String(item && item.room || '').trim();
+    if (!rid) continue;
+    map.set(rid, {
+      group: String(item.group || 'niuniu'),
+      group_label: String(item.group_label || '牛牛传媒'),
+      role: String(item.role || '主播'),
+      tier: String(item.tier || '核心'),
+      tagline: String(item.tagline || ''),
+    });
+  }
+  return map;
+}
+let cachedRosterMeta = { mtimeMs: 0, checkedAt: 0, map: buildRosterMetaMap(CONFIG_INFO.rooms) };
 function getRosterMetaMap() {
+  const now = Date.now();
+  if (now - cachedRosterMeta.checkedAt < 5000) return cachedRosterMeta.map;
+  cachedRosterMeta.checkedAt = now;
   try {
     const st = fs.statSync(CONFIG_PATH);
     if (st.mtimeMs !== cachedRosterMeta.mtimeMs) {
       const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-      const map = new Map();
-      const list = Array.isArray(raw && raw.rooms) ? raw.rooms : [];
-      for (const item of list) {
-        const rid = String(item && item.room || '').trim();
-        if (!rid) continue;
-        map.set(rid, {
-          group: String(item.group || 'niuniu'),
-          group_label: String(item.group_label || '牛牛传媒'),
-          role: String(item.role || '主播'),
-          tier: String(item.tier || '核心'),
-          tagline: String(item.tagline || ''),
-        });
-      }
-      cachedRosterMeta = { mtimeMs: st.mtimeMs, map };
+      cachedRosterMeta = {
+        mtimeMs: st.mtimeMs,
+        checkedAt: now,
+        map: buildRosterMetaMap(raw && raw.rooms),
+      };
     }
   } catch {}
   return cachedRosterMeta.map;
@@ -520,31 +451,76 @@ async function buildRevenueMaps(from, to, paidGiftRows) {
   return { source, giftOutMap, expMap, resolveRoom };
 }
 
+function isClosedSingleDay(from, to) {
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return false;
+  if (to - from !== DAY_MS) return false;
+  if (from !== startOfDay(from)) return false;
+  return to <= startOfDay(Date.now());
+}
+
+async function loadClosedDayRollupRows(from, to, roomId = null) {
+  if (!isClosedSingleDay(from, to)) return null;
+  const expStart = await getExpFullStart();
+  if (expStart != null && from < expStart && to > expStart) return null;
+  const dayStr = shYmd(from);
+  const rows = roomId
+    ? await qAll('SELECT * FROM daily_room_stats WHERE day = ? AND room_id = ?', dayStr, String(roomId))
+    : await qAll('SELECT * FROM daily_room_stats WHERE day = ?', dayStr);
+  if (!rows.length) return null;
+  const maxUpdated = rows.reduce((m, r) => Math.max(m, num(r.updated_at)), 0);
+  if (maxUpdated < to) return null;
+  const useExp = expStart != null && from >= expStart;
+  return { rows, source: useExp ? 'exp' : 'gift' };
+}
+
 async function collectOverviewMaps(from, to) {
+  const rollup = await loadClosedDayRollupRows(from, to);
+  if (rollup) {
+    const chatMap = new Map();
+    const giftMap = new Map();
+    const activeMap = new Map();
+    const peakMap = new Map();
+    const liveMap = new Map();
+    const expMap = new Map();
+    const giftOutMap = new Map();
+    for (const r of rollup.rows) {
+      const rid = String(r.room_id);
+      const giftFen = num(r.revenue_fen);
+      const expFen = num(r.exp_revenue_fen);
+      chatMap.set(rid, { room_id: rid, c: num(r.chats), u: num(r.chat_users) });
+      giftMap.set(rid, { room_id: rid, c: num(r.gift_count), u: num(r.gift_users), fen: giftFen });
+      activeMap.set(rid, { room_id: rid, u: num(r.active_users) });
+      peakMap.set(rid, { room_id: rid, p: num(r.peak_online) });
+      liveMap.set(rid, { room_id: rid, sec: num(r.live_seconds) * 1000 });
+      giftOutMap.set(rid, { outputFen: giftFen });
+      if (expFen > 0) expMap.set(rid, { expRevenueFen: expFen });
+    }
+    const revMaps = {
+      source: rollup.source,
+      giftOutMap,
+      expMap,
+      resolveRoom(roomId) {
+        const rid = String(roomId);
+        const gOut = giftOutMap.get(rid);
+        const giftFen = gOut ? gOut.outputFen : 0;
+        const expInfo = expMap.get(rid);
+        const expFen = expInfo ? num(expInfo.expRevenueFen) : null;
+        if (rollup.source === 'exp' && expInfo) {
+          return { primaryFen: expFen, giftFen, expFen, source: 'exp' };
+        }
+        return { primaryFen: giftFen, giftFen, expFen, source: 'gift' };
+      },
+    };
+    return { chatMap, giftMap, activeMap, peakMap, liveMap, expMap, revMaps };
+  }
+
   const liveTo = Math.min(to, Date.now());
-  const [chatRows, giftRows, paidGiftRows, activeRows, peakRows, liveRows] = await Promise.all([
-    qAll(
-      `SELECT room_id, COUNT(*) AS c,
-              COUNT(DISTINCT CASE WHEN uid IS NOT NULL AND uid <> '' THEN uid END) AS u
-       FROM chats WHERE ts >= ? AND ts < ? AND ${VERIFY_SQL_NOT} GROUP BY room_id`, from, to
-    ),
-    qAll(
-      `SELECT room_id, COUNT(*) AS c,
-              COUNT(DISTINCT CASE WHEN uid IS NOT NULL AND uid <> '' THEN uid END) AS u,
-              COALESCE(SUM(amount_fen), 0) AS fen
-       FROM gifts WHERE ts >= ? AND ts < ? GROUP BY room_id`, from, to
-    ),
+  const [{ chatMap, giftMap, activeMap }, paidGiftRows, peakRows, liveRows] = await Promise.all([
+    roomAudience(db, from, to),
     qAll(
       `SELECT id, ts, room_id, uid, item_id, item_name, count, amount_fen, pay_id
        FROM gifts WHERE ts >= ? AND ts < ? AND amount_fen > 0`,
       from, to
-    ),
-    qAll(
-      `SELECT room_id, COUNT(DISTINCT uid) AS u FROM (
-         SELECT room_id, uid FROM chats WHERE ts >= ? AND ts < ? AND uid IS NOT NULL AND uid <> '' AND ${VERIFY_SQL_NOT}
-         UNION
-         SELECT room_id, uid FROM gifts WHERE ts >= ? AND ts < ? AND uid IS NOT NULL AND uid <> ''
-       ) AS u_all GROUP BY room_id`, from, to, from, to
     ),
     qAll(
       `SELECT room_id, MAX(online) AS p FROM online_samples WHERE ts >= ? AND ts < ? GROUP BY room_id`,
@@ -553,9 +529,6 @@ async function collectOverviewMaps(from, to) {
     qAll(liveSecondsSql(false), liveTo, liveTo, from, liveTo, from),
   ]);
 
-  const chatMap = new Map(chatRows.map((r) => [r.room_id, r]));
-  const giftMap = new Map(giftRows.map((r) => [r.room_id, r]));
-  const activeMap = new Map(activeRows.map((r) => [r.room_id, r]));
   const peakMap = new Map(peakRows.map((r) => [r.room_id, r]));
   const liveMap = new Map(liveRows.map((r) => [r.room_id, r]));
 
@@ -609,11 +582,36 @@ function computeTotals(maps, roomRows) {
   return totals;
 }
 
-async function buildOverview(range, opts) {
-  const now = Date.now();
-  const [roomRows, maps, startedAt, retentionDays] = await Promise.all([
+function rangeKey(range) {
+  // Custom ranges have a fixed upper bound even when that date has not closed.
+  const end = range.closed || range.key === 'custom' ? range.to : '';
+  return [range.key,range.from,end,range.closed ? 'closed' : shYmd(Date.now())].join(':');
+}
+
+const overviewCache = new SnapshotCache('overviewBase', 24);
+function overviewSnapshot(range) {
+  const ttl = range.closed ? 600000 : range.key === 'today' ? 30000 : 45000;
+  return overviewCache.get(rangeKey(range),ttl,async () => {
+    const generated_at = range.closed || range.key === 'custom' ? Date.now() : range.to;
+    const maps = await collectOverviewMaps(range.from, range.to);
+    return { range, maps, generated_at };
+  }, { sourceTime:value => value.generated_at });
+}
+
+function analysisOptions(range, optional = false) {
+  return { long:range.to - range.from > DAY_MS, optional };
+}
+
+function loadOverview(range, compare, optional = false) {
+  const ttl = range.closed ? 600000 : range.key === 'today' ? 30000 : 45000;
+  return cachedRaw('overview:' + rangeKey(range) + ':' + Number(compare), ttl,
+    () => buildOverview(range, { compare }), analysisOptions(range,optional));
+}
+
+async function buildOverview(requestedRange, opts) {
+  const [roomRows, { maps, range, generated_at:now }, startedAt, retentionDays] = await Promise.all([
     getRooms(),
-    collectOverviewMaps(range.from, range.to),
+    overviewSnapshot(requestedRange),
     getCollectionStartedAt(),
     getRetentionDays(),
   ]);
@@ -656,9 +654,8 @@ async function buildOverview(range, opts) {
 
   if (opts && opts.compare) {
     const pr = prevRange(range);
-    const prKey = `prev_totals:${pr.from}:${pr.to}`;
-    const prTtl = pr.to <= now ? 3600000 : 15000;
-    const prevTotals = JSON.parse(await cachedJson(prKey, prTtl, async () => computeTotals(await collectOverviewMaps(pr.from, pr.to), roomRows)));
+    // The parent snapshot owns the comparison. Avoid retaining sliding millisecond keys.
+    const prevTotals = computeTotals(await collectOverviewMaps(pr.from, pr.to), roomRows);
     const prev = {
       revenue: prevTotals.revenue,
       chats: prevTotals.chats,
@@ -778,6 +775,28 @@ async function queryPaidGifts(whereSql, ...params) {
 }
 
 async function computeRoomStats(roomId, from, to, prePaidRows = null) {
+  if (!Array.isArray(prePaidRows)) {
+    const rollup = await loadClosedDayRollupRows(from, to, roomId);
+    if (rollup && rollup.rows.length) {
+      const r = rollup.rows[0];
+      const giftFen = num(r.revenue_fen);
+      const rawExpFen = num(r.exp_revenue_fen);
+      const expFen = rawExpFen > 0 ? rawExpFen : null;
+      const useExp = rollup.source === 'exp' && expFen != null;
+      return {
+        revenue: round2((useExp ? expFen : giftFen) / 100),
+        gift_revenue: round2(giftFen / 100),
+        exp_revenue: expFen != null ? round2(expFen / 100) : null,
+        revenue_source: useExp ? 'exp' : 'gift',
+        chats: num(r.chats),
+        chat_users: num(r.chat_users),
+        gift_users: num(r.gift_users),
+        active_users: num(r.active_users),
+        peak_online: num(r.peak_online),
+        live_seconds: num(r.live_seconds),
+      };
+    }
+  }
   const liveTo = Math.min(to, Date.now());
   const [chat, gift, paidRoomGifts, active, peak, live] = await Promise.all([
     qGet(
@@ -793,7 +812,7 @@ async function computeRoomStats(roomId, from, to, prePaidRows = null) {
     ),
     Array.isArray(prePaidRows) ? Promise.resolve(prePaidRows) : queryPaidGifts('room_id = ? AND ts >= ? AND ts < ?', roomId, from, to),
     qGet(
-      `SELECT COUNT(DISTINCT uid) AS u FROM (
+      `SELECT COUNT(*) AS u FROM (
          SELECT uid FROM chats WHERE room_id = ? AND ts >= ? AND ts < ? AND uid IS NOT NULL AND uid <> '' AND ${VERIFY_SQL_NOT}
          UNION
          SELECT uid FROM gifts WHERE room_id = ? AND ts >= ? AND ts < ? AND uid IS NOT NULL AND uid <> ''
@@ -846,7 +865,7 @@ async function buildRoomDetail(roomId, range, opts) {
   const row = await qGet('SELECT * FROM rooms WHERE room_id = ?', roomId);
   if (!row) return null;
   const { from, to } = range;
-  const now = Date.now();
+  const now = range.closed || range.key === 'custom' ? Date.now() : to;
   const base = roomBase(row);
   const paidRoomGifts = await queryPaidGifts('room_id = ? AND ts >= ? AND ts < ?', roomId, from, to);
   const attributed = attributeGifts(paidRoomGifts);
@@ -991,9 +1010,7 @@ async function buildRoomDetail(roomId, range, opts) {
 
   if (opts && opts.compare) {
     const pr = prevRange(range);
-    const prKey = `prev_room:${roomId}:${pr.from}:${pr.to}`;
-    const prTtl = pr.to <= now ? 600000 : 15000;
-    const prevStats = JSON.parse(await cachedJson(prKey, prTtl, () => computeRoomStats(roomId, pr.from, pr.to)));
+    const prevStats = await computeRoomStats(roomId, pr.from, pr.to);
     const prev = {
       revenue: prevStats.revenue,
       chats: prevStats.chats,
@@ -1051,8 +1068,8 @@ async function searchUsers(range, rawQ, roomId = null, vctx = null) {
   let allowedUids = null;
   if (!isSuperAdmin) {
     const allowedSet = new Set();
-    if (vctx && vctx.publicProfileUids) {
-      for (const u of vctx.publicProfileUids) allowedSet.add(String(u));
+    if (vctx && vctx.publicNamedProfileUids) {
+      for (const u of vctx.publicNamedProfileUids) allowedSet.add(String(u));
     }
     if (vctx && vctx.selfHuyaUid) allowedSet.add(String(vctx.selfHuyaUid));
     allowedUids = [...allowedSet];
@@ -1182,6 +1199,7 @@ async function searchUsers(range, rawQ, roomId = null, vctx = null) {
     return {
       uid: x.uid,
       nick: (c && c.nick) || '匿名',
+      cosmetics:visibleCosmetics(x.uid,vctx),
       avatar: normalizeAvatar(c && c.avatar),
       amount: canSeeRevenue ? round2(x.fen / 100) : null,
       gift_count: x.gift_count,
@@ -1400,6 +1418,7 @@ async function buildUserDetail(uid, range, opts = {}) {
   return {
     uid: id,
     nick: finalNick,
+    cosmetics: visibleCosmetics(id,vctx),
     avatar: finalAvatar,
     room_id: roomId,
     range: { key: range.key, from: range.from, to: range.to, label: range.label },
@@ -1538,17 +1557,19 @@ async function searchChats(range, rawQ, opts = {}) {
     : rawRows;
   const hasMore = visibleRows.length > limit;
   const sliced = hasMore ? visibleRows.slice(0, limit) : visibleRows;
-  const items = sliced.map((r) => ({
-    id: num(r.id),
-    ts: num(r.ts),
-    room_id: String(r.room_id ?? ''),
-    room_nick: nickMap.get(String(r.room_id ?? '')) || '',
-    uid: String(r.uid ?? ''),
-    nick: String(r.nick ?? '') || '匿名',
-    avatar: normalizeAvatar(r.avatar),
-    content: String(r.content ?? ''),
-    clickable: true,
-  }));
+  const items = sliced.map((r) => {
+    const auth = vctx
+      ? projectStreamAuthor(String(r.uid ?? ''), String(r.nick ?? '') || '匿名', normalizeAvatar(r.avatar), vctx)
+      : { uid: null, nick: '神秘水友', avatar: '', verified: false, anonymous: true, clickable: false, is_self: false };
+    return {
+      id: num(r.id),
+      ts: num(r.ts),
+      room_id: String(r.room_id ?? ''),
+      room_nick: nickMap.get(String(r.room_id ?? '')) || '',
+      ...auth,
+      content: String(r.content ?? ''),
+    };
+  });
 
   return {
     range: rangeOut,
@@ -1802,21 +1823,16 @@ async function buildHighlights(range, opts = {}) {
   }
 
   const sliced = events.slice(0, limit);
-  const items = await Promise.all(sliced.map(async (ev) => {
-    const winFrom = ev.ts - 60 * 1000;
-    const winTo = ev.ts + 60 * 1000;
-    const rows = await qAll(
-      `SELECT content FROM chats WHERE room_id = ? AND ts >= ? AND ts <= ? AND ${VERIFY_SQL_NOT} ORDER BY id ASC LIMIT 450`,
-      ev.room_id, winFrom, winTo
-    );
-    const msgs = rows.map((r) => String(r.content ?? ''));
+  const samples = await highlightSamples(db, sliced);
+  const items = sliced.map((ev, index) => {
+    const msgs = samples[index];
     const keywords = extractTopKeywords(msgs, 3);
     const sample = msgs.find((m) => {
       const t = m.trim();
       return t.length >= 4 && t.length <= 42;
     }) || (msgs[0] || '');
     return { ...ev, keywords, sample };
-  }));
+  });
 
   return {
     range: rangeOut,
@@ -2193,14 +2209,17 @@ async function buildDigest(rawDate) {
   if (!parsed) return null;
 
   const dayStart = shDayStartMs(dateStr);
-  const dayEnd = dayStart + DAY_MS;
   const isToday = dateStr === todayStr;
-  const [startedAt, earliest, allRoomsRaw, maps] = await Promise.all([
+  const dayEnd = isToday ? now : dayStart + DAY_MS;
+  const [startedAt, earliest, allRoomsRaw, snapshot] = await Promise.all([
     getCollectionStartedAt(),
     qGet('SELECT MIN(day) AS d FROM daily_room_stats'),
     getRooms(),
-    collectOverviewMaps(dayStart, Math.min(dayEnd, now)),
+    isToday ? overviewSnapshot({ key:'today',from:dayStart,to:now,closed:false,label:'今天' })
+      : collectOverviewMaps(dayStart,Math.min(dayEnd,now)).then(maps => ({ maps, generated_at:now })),
   ]);
+  const { maps } = snapshot;
+  const cutoff = isToday ? snapshot.generated_at : dayEnd;
   const minStartDate = startedAt ? shYmd(startedAt) : todayStr;
   let minDate = minStartDate;
   if (earliest && earliest.d && String(earliest.d) < minDate) minDate = String(earliest.d);
@@ -2223,7 +2242,7 @@ async function buildDigest(rawDate) {
   }
 
   if (!rawAny && !rollupRows.length) {
-    const beforeStart = startedAt > 0 && dayEnd <= startedAt;
+    const beforeStart = startedAt > 0 && cutoff <= startedAt;
     return {
       date: dateStr,
       is_today: isToday,
@@ -2232,7 +2251,7 @@ async function buildDigest(rawDate) {
       source: 'none',
       collection_started_at: startedAt,
       available_range: { min_date: minDate, max_date: todayStr },
-      generated_at: now,
+      generated_at: snapshot.generated_at,
     };
   }
 
@@ -2287,16 +2306,16 @@ async function buildDigest(rawDate) {
 
     const [uniActive, uniGiftU, tcRows, dayPaidGifts, sampleMsgRows, hlRes] = await Promise.all([
       qGet(
-        `SELECT COUNT(DISTINCT uid) AS u FROM (
+        `SELECT COUNT(*) AS u FROM (
            SELECT uid FROM chats WHERE ts >= ? AND ts < ? AND uid IS NOT NULL AND uid <> '' AND ${VERIFY_SQL_NOT}
            UNION
            SELECT uid FROM gifts WHERE ts >= ? AND ts < ? AND uid IS NOT NULL AND uid <> ''
          ) AS u_all`,
-        dayStart, dayEnd, dayStart, dayEnd
+        dayStart, cutoff, dayStart, cutoff
       ),
       qGet(
         `SELECT COUNT(DISTINCT uid) AS u FROM gifts WHERE ts >= ? AND ts < ? AND uid IS NOT NULL AND uid <> ''`,
-        dayStart, dayEnd
+        dayStart, cutoff
       ),
       qAll(
         `SELECT c.uid, COALESCE(NULLIF(u.nick, ''), MAX(NULLIF(c.nick, '')), '匿名') AS nick,
@@ -2305,12 +2324,12 @@ async function buildDigest(rawDate) {
          FROM chats c LEFT JOIN users u ON u.uid = c.uid
          WHERE c.ts >= ? AND c.ts < ? AND c.uid IS NOT NULL AND c.uid <> '' AND ${VERIFY_SQL_C_NOT}
          GROUP BY c.uid, u.nick, u.avatar ORDER BY cnt DESC LIMIT 10`,
-        dayStart, dayEnd
+        dayStart, cutoff
       ),
-      queryPaidGifts('ts >= ? AND ts < ?', dayStart, dayEnd),
-      qAll(`SELECT content FROM chats WHERE ts >= ? AND ts < ? AND ${VERIFY_SQL_NOT} ORDER BY ts DESC LIMIT 4500`, dayStart, dayEnd),
+      queryPaidGifts('ts >= ? AND ts < ?', dayStart, cutoff),
+      qAll(`SELECT content FROM chats WHERE ts >= ? AND ts < ? AND ${VERIFY_SQL_NOT} ORDER BY ts DESC LIMIT 4500`, dayStart, cutoff),
       buildHighlights(
-        { key: 'custom', from: dayStart, to: Math.min(dayEnd, now), label: dateStr, closed: !isToday },
+        { key: 'custom', from: dayStart, to: Math.min(cutoff, now), label: dateStr, closed: !isToday },
         { limit: 3, sort: 'peak' }
       ),
     ]);
@@ -2330,7 +2349,7 @@ async function buildDigest(rawDate) {
            GROUP BY uid, room_id
          ) AS tr
          ORDER BY uid, c DESC`,
-        ...tcUids, dayStart, dayEnd
+        ...tcUids, dayStart, cutoff
       );
       const tcRoomMap = new Map(tcTopRooms.map((r) => [String(r.uid), String(r.room_id)]));
       topChattersPool = tcRows.filter((r) => num(r.cnt) > 0).map((r) => {
@@ -2385,7 +2404,7 @@ async function buildDigest(rawDate) {
       gifterUids.length
         ? qAll(
             `SELECT uid, COUNT(*) AS cnt FROM gifts WHERE uid IN (${gifterUids.map(() => '?').join(',')}) AND ts >= ? AND ts < ? GROUP BY uid`,
-            ...gifterUids, dayStart, dayEnd
+            ...gifterUids, dayStart, cutoff
           )
         : Promise.resolve([]),
     ]);
@@ -2488,7 +2507,7 @@ async function buildDigest(rawDate) {
     source,
     collection_started_at: startedAt,
     available_range: { min_date: minDate, max_date: todayStr },
-    generated_at: now,
+    generated_at: snapshot.generated_at,
     totals,
     boss_vs_staff: bossVsStaff,
     awards: {
@@ -2539,47 +2558,13 @@ async function queryPaidGiftsForSpending({ from, to, roomIds = null, uid = null 
   }));
 }
 
-const consumersBaseCache = new Map();
-const consumersInFlight = new Map();
-function triggerConsumersBaseRefresh(key, ttl, staleMs, range, roomIds, nickMap) {
-  let p = consumersInFlight.get(key);
-  if (p) return p;
-  const startEpoch = cacheEpoch;
-  p = queryPaidGiftsForSpending({ from: range.from, to: range.to, roomIds })
-    .then((rows) => {
-      const val = buildConsumersBase(rows, { roomNickMap: nickMap });
-      if (startEpoch !== cacheEpoch) return val;
-      const doneAt = Date.now();
-      consumersBaseCache.set(key, { exp: doneAt + ttl, staleUntil: doneAt + ttl + staleMs, val });
-      if (consumersBaseCache.size > 32) {
-        for (const [k, v] of consumersBaseCache) {
-          if (v.staleUntil <= doneAt || consumersBaseCache.size > 24) consumersBaseCache.delete(k);
-        }
-      }
-      return val;
-    })
-    .finally(() => {
-      consumersInFlight.delete(key);
-    });
-  consumersInFlight.set(key, p);
-  return p;
-}
-async function getConsumersBaseCached(range, group, roomIds, nickMap) {
-  const key = `${group}:${range.key}:${range.from}:${range.closed ? range.to : ''}`;
-  const ttl = range.closed ? 600000 : 30000;
-  const staleMs = range.closed ? 1800000 : 300000;
-  const now = Date.now();
-  const hit = consumersBaseCache.get(key);
-  if (hit) {
-    if (hit.exp > now) return hit.val;
-    if (hit.staleUntil > now) {
-      triggerConsumersBaseRefresh(key, ttl, staleMs, range, roomIds, nickMap).catch((e) => {
-        log(`[consumers-swr] ${key} refresh failed: ${e && e.message || e}`);
-      });
-      return hit.val;
-    }
-  }
-  return triggerConsumersBaseRefresh(key, ttl, staleMs, range, roomIds, nickMap);
+const consumersBaseCache = new SnapshotCache('consumers',32);
+async function getConsumersBaseCached(range, group, roomIds, nickMap, optional = false) {
+  const key = group + ':' + rangeKey(range);
+  return consumersBaseCache.get(key, range.closed ? 600000 : 60000, () => runAnalysis(async () => {
+    const rows = await queryPaidGiftsForSpending({ from: range.from, to: range.to, roomIds });
+    return { data:buildConsumersBase(rows, { roomNickMap: nickMap }), range, generatedAt:Date.now() };
+  }, analysisOptions(range,optional)), { stale:range.closed ? 1800000 : 300000 });
 }
 
 async function buildConsumers(range, opts = {}, vctx = null) {
@@ -2636,20 +2621,23 @@ async function buildConsumers(range, opts = {}, vctx = null) {
     memberPrivacyMap: (vctx && vctx.memberPrivacyMap) || null,
     hiddenUids,
   };
-  let agg = sliceConsumersBase(base, sliceOpts);
+  let generatedAt = base.generatedAt;
+  rangeOut.to = base.range.to;
+  let agg = sliceConsumersBase(base.data, sliceOpts);
   let fallbackRange = null;
   if (qStr && agg.pagination.total === 0 && (range.key === 'today' || range.key === 'yesterday')) {
     for (const fbKey of ['7d', '30d']) {
       const fb = getRange(fbKey, null, null, false);
       const fbBase = await getConsumersBaseCached(fb, group, roomIds, nickMap);
-      const fbAgg = sliceConsumersBase(fbBase, sliceOpts);
+      const fbAgg = sliceConsumersBase(fbBase.data, sliceOpts);
       if (fbAgg.pagination.total > 0) {
         agg = fbAgg;
+        generatedAt = fbBase.generatedAt;
         fallbackRange = {
           key: fb.key,
           label: fb.label,
           from: fb.from,
-          to: fb.to,
+          to: fbBase.range.to,
           requested_key: range.key,
           requested_label: range.label,
         };
@@ -2665,7 +2653,7 @@ async function buildConsumers(range, opts = {}, vctx = null) {
     q: qStr,
     collection_started_at: startedAt,
     retention_days: retentionDays,
-    generated_at: Date.now(),
+    generated_at: generatedAt,
     ...agg,
   };
 }
@@ -2696,7 +2684,9 @@ async function buildConsumerDetail(uid, range, opts = {}) {
 
   const [prof, userFull, startedAt, retentionDays] = await Promise.all([
     getLatestUserProfile(id, range.from, range.to, null),
-    buildUserDetail(id, range, { chatLimit: 1, giftLimit: 1, vctx }),
+    opts.preloadedUserFull
+      ? Promise.resolve(opts.preloadedUserFull)
+      : buildUserDetail(id, range, { chatLimit: 1, giftLimit: 1, vctx }),
     getCollectionStartedAt(),
     getRetentionDays(),
   ]);
@@ -2715,6 +2705,7 @@ async function buildConsumerDetail(uid, range, opts = {}) {
     uid: id,
     uid_masked: maskUid(id),
     nick: finalNick,
+    cosmetics: visibleCosmetics(id,vctx),
     avatar: finalAvatar,
     group,
     sort: opts.sort || 'spend',
@@ -2739,16 +2730,18 @@ async function buildLotteryDiscover(range) {
 }
 
 // ---------- 健康检查 ----------
+const healthCache = new SnapshotCache('health', 1);
 async function buildHealth() {
-  const now = Date.now();
-  const [roomsRow, heartbeatStr, usersRow, sizeRow, startedAt, retentionDays] = await Promise.all([
-    qGet('SELECT COUNT(*) AS c FROM rooms'),
-    getMeta('collector_heartbeat'),
-    qGet('SELECT COUNT(*) AS c FROM users'),
-    qGet('SELECT pg_database_size(current_database()) AS b'),
-    getCollectionStartedAt(),
-    getRetentionDays(),
+  const [heartbeatStr, [roomsRow,usersRow,sizeRow,startedAt,retentionDays]] = await Promise.all([
+    qGet("SELECT value FROM meta WHERE key = 'collector_heartbeat'").then(row => row?.value),
+    healthCache.get('details',60000,() => Promise.all([
+      qGet('SELECT COUNT(*) AS c FROM rooms'),
+      qGet('SELECT COUNT(*) AS c FROM users'),
+      qGet('SELECT pg_database_size(current_database()) AS b'),
+      getCollectionStartedAt(), getRetentionDays(),
+    ])),
   ]);
+  const now = Date.now();
   const rooms = num(roomsRow && roomsRow.c);
   const heartbeat = num(heartbeatStr);
   const collectorLagMs = heartbeat > 0 ? Math.max(0, now - heartbeat) : null;
@@ -2932,6 +2925,7 @@ const ASSET_MIME = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
   '.ico': 'image/x-icon',
 };
 const assetFileCache = new Map();
@@ -2942,6 +2936,7 @@ const STARS_DIR = fs.existsSync(path.join(__dirname, 'stars'))
 function getPublicFileEntry(baseDir, relPath) {
   const clean = String(relPath || '').replace(/^\/+/, '');
   if (!clean || clean.includes('..') || clean.includes('\\')) return null;
+  if (/^qiaoqiao\/+quiz-bank\.json$/i.test(clean)) return null;
   const full = path.resolve(baseDir, clean);
   if (!full.startsWith(baseDir + path.sep)) return null;
   let st;
@@ -2966,6 +2961,62 @@ function getAssetEntry(relPath) {
   return getPublicFileEntry(ASSETS_DIR, relPath);
 }
 
+const starDirHashCache = new Map();
+const STAR_DIR_HASH_TTL_MS = 15 * 1000;
+function collectStarFiles(baseDir, relPrefix, exts, out, depth = 0) {
+  if (depth > 4) return;
+  let entries;
+  try {
+    entries = fs.readdirSync(baseDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const ent of entries) {
+    if (!ent.name || ent.name.startsWith('.')) continue;
+    const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+    if (ent.isDirectory()) {
+      collectStarFiles(path.join(baseDir, ent.name), rel, exts, out, depth + 1);
+    } else if (ent.isFile() && exts.some((x) => ent.name.toLowerCase().endsWith(x))) {
+      out.push(rel);
+    }
+  }
+}
+function getStarDirHash(slug, exts) {
+  const clean = String(slug || '').replace(/[^a-z0-9_-]/gi, '');
+  if (!clean) return '0';
+  const dir = path.join(STARS_DIR, clean);
+  const key = `${clean}:${exts.join(',')}`;
+  const now = Date.now();
+  const prev = starDirHashCache.get(key);
+  if (prev && now - prev.checkedAt < STAR_DIR_HASH_TTL_MS) return prev.hash;
+  const names = [];
+  collectStarFiles(dir, '', exts, names, 0);
+  if (!names.length) return '0';
+  names.sort();
+  const hasher = crypto.createHash('sha1');
+  let sig = '';
+  for (const n of names) {
+    const e = getPublicFileEntry(STARS_DIR, `${clean}/${n}`);
+    if (!e) continue;
+    sig += `${n}:${e.hash};`;
+  }
+  if (prev && prev.sig === sig) {
+    prev.checkedAt = now;
+    return prev.hash;
+  }
+  const hash = sig ? hasher.update(sig).digest('hex').slice(0, 10) : '0';
+  starDirHashCache.set(key, { sig, hash, checkedAt: now });
+  return hash;
+}
+
+// The old parent URL is a fixed contract. Never expose the template directory.
+const xwFramePath = '/stars/xiaowei/legacy/index.html';
+const xwFrameTemplate = await fs.promises.readFile(path.join(PUBLIC_DIR, 'xiaowei-frame.html'), 'utf8');
+const xwFrames = new Map(['cards','cheer','club','wall'].map(mode => [
+  xwFramePath + '?mode=' + mode + '&v=20261221-xw5',
+  Buffer.from(xwFrameTemplate.replace('<head>', '<head><meta name="xiaowei-mode" content="' + mode + '">')),
+]));
+
 const pageHtmlCache = new Map();
 function getPageHtml(filename, vars) {
   const norm = String(filename || '').replace(/\\/g, '/');
@@ -2976,10 +3027,15 @@ function getPageHtml(filename, vars) {
   const resolved = {};
   let sig = `${st.mtimeMs}`;
   for (const [token, assetRel] of Object.entries(vars || {})) {
-    const e = assetRel.startsWith('stars/')
-      ? getPublicFileEntry(STARS_DIR, assetRel.slice('stars/'.length))
-      : getAssetEntry(assetRel);
-    const h = e ? e.hash : '0';
+    let h = '0';
+    if (assetRel.startsWith('star-dir:')) {
+      h = getStarDirHash(assetRel.slice('star-dir:'.length), ['.js', '.css']);
+    } else {
+      const e = assetRel.startsWith('stars/')
+        ? getPublicFileEntry(STARS_DIR, assetRel.slice('stars/'.length))
+        : getAssetEntry(assetRel);
+      h = e ? e.hash : '0';
+    }
     resolved[token] = h;
     sig += `:${token}=${h}`;
   }
@@ -3030,8 +3086,9 @@ const cosmos = await createCosmosService({
   log,
   getLiveOverviewToday: async () => {
     const range = getRange('today', '', '', false);
-    const cacheKey = `overview:today:${range.from}::0`;
-    return cachedRaw(cacheKey, 15000, () => buildOverview(range, { compare: false }));
+    const overview = await loadOverview(range,false);
+    // The community response cannot extend the underlying 30s + 300s window.
+    return { ...overview, validUntil:overview.generated_at + 330000 };
   },
   getLivePulse: async () => {
     const range = getRange('today', '', '', false);
@@ -3058,9 +3115,20 @@ const cosmos = await createCosmosService({
         ]);
         const resolvePulseNick = (uid, nick, fallback) => {
           const u = String(uid ?? '');
+          if (u && hiddenUids.has(u)) return '神秘水友';
           const pref = u && privacyMap ? privacyMap.get(u) : null;
-          if (pref && pref.profile_public) return String(nick || fallback);
-          return maskConsumerNick(String(nick || fallback));
+          if (!pref || !pref.profile_public) return '神秘水友';
+          if (pref.leaderboard_visibility === 'public') return String(nick || fallback);
+          if (pref.leaderboard_visibility === 'masked') return maskConsumerNick(String(nick || fallback));
+          return '神秘水友';
+        };
+        // Reuse the bounded privacy snapshot: no per-message query, no public UID.
+        const pulseDecoration = uid => {
+          const u=String(uid ?? '');
+          const cosmetics=visibleCosmetics(u,{memberPrivacyMap:privacyMap,hiddenUids});
+          if(!cosmetics.length)return {};
+          const source=validateAvatarUrl(privacyMap?.get(u)?.huya_avatar);
+          return {cosmetics, ...(source?{avatar:'/api/avatar?u='+encodeURIComponent(source)}:{})};
         };
         const seenChat = new Set();
         const byRoom = new Map();
@@ -3080,6 +3148,7 @@ const cosmos = await createCosmosService({
               room_id: rid,
               ts: num(r.ts),
               nick: resolvePulseNick(uid, r.nick, '水友'),
+              ...pulseDecoration(uid),
               content: txt,
             });
           }
@@ -3106,6 +3175,7 @@ const cosmos = await createCosmosService({
           room_id: String(r.room_id),
           ts: num(r.ts),
           nick: resolvePulseNick(r.uid, r.nick, '神秘水友'),
+          ...pulseDecoration(r.uid),
           item_name: String(r.item_name || '礼物'),
           count: num(r.count) || 1,
         }));
@@ -3125,13 +3195,21 @@ const cosmos = await createCosmosService({
     }
   },
   checkRateLimit,
+  checkRateLimitInfo,
   getClientIp,
   onHiddenUidsChange: (opts) => invalidatePrivacyCaches(opts || { clearConsumersBase: true }),
   onPrivacyStateChange: (opts) => invalidatePrivacyCaches(opts),
 });
 
 // ---------- 统一 Viewer 上下文 & 6 态隐私投影器（严格方案 C / 选项 A） ----------
+async function readWithViewer(req, read) {
+  const [raw, viewer] = await Promise.all([read, resolveViewerContext(req)]);
+  // Reuse the raw data, but re-project if permissions changed during the read.
+  return [raw, req.privacyVersion === privacyVersion ? viewer : await resolveViewerContext(req)];
+}
+
 async function resolveViewerContext(req) {
+  req.privacyVersion = privacyVersion;
   const [admin, member, revenuePolicy, memberPrivacyMap, hiddenUids] = await Promise.all([
     cosmos.getAdminFromReq(req),
     cosmos.getMemberFromReq(req),
@@ -3143,10 +3221,14 @@ async function resolveViewerContext(req) {
   const selfHuyaUid = member && member.huya_uid ? String(member.huya_uid) : '';
   const canSeeRevenue = isSuperAdmin || (revenuePolicy === 'bound_members' && Boolean(selfHuyaUid));
   const publicProfileUids = new Set();
+  const publicNamedProfileUids = new Set();
   if (memberPrivacyMap instanceof Map) {
     for (const [uid, pref] of memberPrivacyMap.entries()) {
       if (pref && pref.profile_public && !hiddenUids.has(uid)) {
         publicProfileUids.add(uid);
+        if (pref.leaderboard_visibility === 'public') {
+          publicNamedProfileUids.add(uid);
+        }
       }
     }
   }
@@ -3160,6 +3242,7 @@ async function resolveViewerContext(req) {
     memberPrivacyMap: memberPrivacyMap instanceof Map ? memberPrivacyMap : new Map(),
     hiddenUids,
     publicProfileUids,
+    publicNamedProfileUids,
   };
 }
 
@@ -3170,7 +3253,17 @@ function canViewUserProfile(targetUid, vctx) {
   if (vctx.selfHuyaUid && u === vctx.selfHuyaUid) return true;
   if (vctx.hiddenUids && vctx.hiddenUids.has(u)) return false;
   const pref = vctx.memberPrivacyMap ? vctx.memberPrivacyMap.get(u) : null;
-  return Boolean(pref && pref.profile_public);
+  return Boolean(pref && pref.profile_public && pref.leaderboard_visibility === 'public');
+}
+
+// Only expose cosmetic IDs for a viewer allowed to see the actual identity.
+function visibleCosmetics(uid,vctx) {
+  const u=String(uid||'');
+  if(!u||!vctx)return [];
+  const pref=vctx.memberPrivacyMap?.get(u);
+  const self=vctx.selfHuyaUid===u;
+  if(!self && (!pref?.profile_public || pref.leaderboard_visibility!=='public' || vctx.hiddenUids?.has(u)))return [];
+  return Array.isArray(pref?.cosmetics)?pref.cosmetics:[];
 }
 
 function projectLeaderboardAuthor(uid, nick, avatar, rank, vctx, isSingleAward = false) {
@@ -3198,6 +3291,7 @@ function projectLeaderboardAuthor(uid, nick, avatar, rank, vctx, isSingleAward =
       anonymous: false,
       clickable: true,
       is_self: true,
+      cosmetics: visibleCosmetics(u,vctx),
     };
   }
   const pref = u && vctx.memberPrivacyMap ? vctx.memberPrivacyMap.get(u) : null;
@@ -3216,12 +3310,12 @@ function projectLeaderboardAuthor(uid, nick, avatar, rank, vctx, isSingleAward =
   }
   if (vis === 'masked') {
     return {
-      uid: profilePublic ? u : null,
+      uid: null,
       nick: maskConsumerNick(String(nick || '水友')),
       avatar: '',
       verified: true,
       anonymous: false,
-      clickable: profilePublic,
+      clickable: false,
       is_self: false,
     };
   }
@@ -3233,6 +3327,7 @@ function projectLeaderboardAuthor(uid, nick, avatar, rank, vctx, isSingleAward =
     verified: true,
     anonymous: false,
     clickable: profilePublic,
+    cosmetics: visibleCosmetics(u,vctx),
     is_self: false,
   };
 }
@@ -3260,24 +3355,51 @@ function projectStreamAuthor(uid, nick, avatar, vctx) {
       verified: true,
       clickable: true,
       is_self: true,
+      cosmetics: visibleCosmetics(u,vctx),
     };
   }
   const pref = u && vctx.memberPrivacyMap ? vctx.memberPrivacyMap.get(u) : null;
-  if (pref && pref.profile_public && !isHidden) {
+  if (!pref || isHidden || !pref.profile_public) {
+    return {
+      uid: null,
+      nick: '神秘水友',
+      avatar: '',
+      verified: false,
+      anonymous: true,
+      clickable: false,
+      is_self: false,
+    };
+  }
+  const vis = pref.leaderboard_visibility || 'anonymous';
+  if (vis === 'public') {
     return {
       uid: u,
       nick: String(nick || '水友'),
       avatar: normalizeAvatar(avatar),
       verified: true,
+      anonymous: false,
       clickable: true,
+      cosmetics: visibleCosmetics(u,vctx),
+      is_self: false,
+    };
+  }
+  if (vis === 'masked') {
+    return {
+      uid: null,
+      nick: maskConsumerNick(String(nick || '水友')),
+      avatar: '',
+      verified: true,
+      anonymous: false,
+      clickable: false,
       is_self: false,
     };
   }
   return {
     uid: null,
-    nick: maskConsumerNick(String(nick || '水友')),
+    nick: '神秘水友',
     avatar: '',
     verified: false,
+    anonymous: true,
     clickable: false,
     is_self: false,
   };
@@ -3627,19 +3749,28 @@ async function projectDigest(raw, vctx) {
   };
 }
 
+// Check at the last synchronous boundary, including responses projected across
+// multiple awaits (search, digest, replay, ledger and the public home pulse).
 function sendJson(res, status, body, extraHeaders = null) {
+  if (status === 200 && res.req?.privacyVersion != null && res.req.privacyVersion !== privacyVersion) {
+    status = 503;
+    body = { error: '隐私设置已更新，请重试' };
+    extraHeaders = { 'Retry-After':'1' };
+    observe('privacy.changed');
+  }
   const payload = typeof body === 'string' ? body : JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
+    'Cache-Control': res.getHeader('Cache-Control') === 'private, no-store' ? 'private, no-store' : 'no-store',
     'X-Robots-Tag': 'noindex, nofollow',
     ...(extraHeaders || {}),
   });
   res.end(payload);
 }
 
-const handleGuides = createGuideHandler(await postgresGuides(db), cosmos);
+startMetrics('api', log);
 const server = http.createServer(async (req, res) => {
+  let route = 'other';
   try {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     let pathname = url.pathname;
@@ -3647,17 +3778,10 @@ const server = http.createServer(async (req, res) => {
       pathname = '/api' + pathname.slice('/api/v1'.length);
     }
 
-    if (pathname === '/api/liaoliao/guides') {
-      if (req.method === 'POST' && !checkRateLimit(getClientIp(req), 'liaoliao_guides', 60, 60000)) {
-        sendJson(res, 429, { error: '操作太频繁，请稍等一分钟再试' });
-        return;
-      }
-      await handleGuides(req, res, sendJson);
-      return;
-    }
-
+    if (pathname.startsWith('/api/')) route = traceRequest(pathname, res, log);
     // 管理员专属接口：迁移自旧 /api/lottery/discover（须在 cosmos.handleRequest 之前拦截）
     if (pathname === '/api/admin/lottery/discover') {
+      res.setHeader('Cache-Control', 'private, no-store');
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendJson(res, 405, { error: 'method not allowed' });
         return;
@@ -3668,13 +3792,16 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const range = getRange(url.searchParams.get('range') || '7d', url.searchParams.get('from'), url.searchParams.get('to'), false);
-      const cacheKey = `lottery_discover:${range.key}:${range.from}:${range.to}`;
-      const payload = await cachedJson(cacheKey, 60000, () => buildLotteryDiscover(range));
+      const cacheKey = `lottery_discover:${rangeKey(range)}`;
+      const payload = await cachedJson(cacheKey, 60000, () => runAnalysis(() => buildLotteryDiscover(range), analysisOptions(range)));
       sendJson(res, 200, payload);
       return;
     }
 
     // 牛牛宇宙社区与多管理员 API + 上传文件托管（支持 GET/HEAD/POST）
+    if (pathname === '/api/cosmos/home' || pathname.startsWith('/api/cosmos/star/')) {
+      req.privacyVersion = privacyVersion;
+    }
     const cosmosHandled = await cosmos.handleRequest(req, res, url, pathname, sendJson);
     if (cosmosHandled) return;
 
@@ -3711,10 +3838,41 @@ const server = http.createServer(async (req, res) => {
       sendHtmlPage(req, res, 'cosmos.html', {
         __V_COSMOS_CSS__: 'cosmos.css',
         __V_COSMOS_JS__: 'cosmos.js',
+        __V_HOME_PRO_CSS__: 'home-pro.css',
+        __V_HOME_PRO_JS__: 'home-pro.js',
         __V_MEMBER_UI_JS__: 'member-ui.js',
         __V_COSMOS_BG__: 'cosmos-bg.jpg',
         __V_LOGO__: 'logo.png',
       });
+      return;
+    }
+
+    if (pathname === '/wallet' || pathname === '/wallet/') {
+      sendHtmlPage(req, res, 'wallet.html', {
+        __V_COSMOS_CSS__: 'cosmos.css',
+        __V_WALLET_CSS__: 'wallet.css',
+        __V_WALLET_JS__: 'wallet.js',
+        __V_MEMBER_UI_JS__: 'member-ui.js',
+        __V_LOGO__: 'logo.png',
+      });
+      return;
+    }
+
+    if (pathname === '/exam' || pathname === '/exam/') {
+      sendHtmlPage(req, res, 'exam.html', {
+        __V_COSMOS_CSS__: 'cosmos.css',
+        __V_EXAM_CSS__: 'exam.css',
+        __V_EXAM_JS__: 'exam.js',
+        __V_MEMBER_UI_JS__: 'member-ui.js',
+        __V_LOGO__: 'logo.png',
+      });
+      return;
+    }
+
+    if (pathname === '/coin-admin' || pathname === '/coin-admin/' || pathname === '/coin-admin.html') {
+      sendHtmlPage(req, res, 'coin-admin.html', {
+        __V_ADMIN_COINS_JS__: 'admin-coins.js',
+      }, { 'X-Robots-Tag': 'noindex, nofollow' });
       return;
     }
 
@@ -3748,20 +3906,11 @@ const server = http.createServer(async (req, res) => {
       const customHtml = path.join(STARS_DIR, slug, 'index.html');
       if (fs.existsSync(customHtml)) {
         sendHtmlPage(req, res, path.join('stars', slug, 'index.html'), {
-          __V_CSS__: `stars/${slug}/style.css`,
-          __V_JS__: `stars/${slug}/app.js`,
-          ...(slug === 'liaoliao' && {
-            __V_MEMBER_UI_JS__: 'member-ui.js',
-            __V_GUIDES_CSS__: 'stars/liaoliao/guides.css',
-            __V_GAMES_CSS__: 'stars/liaoliao/games.css',
-            __V_GUIDES_JS__: 'stars/liaoliao/guides.js',
-            __V_PARK_SCENE_JS__: 'stars/liaoliao/park-scene.js',
-            __V_GAMES_JS__: 'stars/liaoliao/games.js',
-            __V_CURSOR_CSS__: 'stars/liaoliao/cursor.css',
-            __V_CURSOR_JS__: 'stars/liaoliao/cursor.js',
-          }),
+          __V_CSS__: `star-dir:${slug}`,
+          __V_JS__: `star-dir:${slug}`,
           __V_STAR_MOD_JS__: 'star-modules.js',
           __V_STAR_MOD_CSS__: 'star-modules.css',
+          __V_MEMBER_UI_JS__: 'member-ui.js',
           __V_LOGO__: 'logo.png',
         });
         return;
@@ -3774,6 +3923,20 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === xwFramePath) {
+      const frame = xwFrames.get(req.url);
+      if (!frame) {
+        res.writeHead(404, { 'Cache-Control':'no-store' }).end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type':'text/html; charset=utf-8',
+        'Cache-Control':'public, max-age=300, must-revalidate',
+        'X-Frame-Options':'SAMEORIGIN',
+      });
+      res.end(req.method === 'HEAD' ? undefined : frame);
+      return;
+    }
     if (pathname.startsWith('/stars/')) {
       const entry = getPublicFileEntry(STARS_DIR, pathname.slice('/stars/'.length));
       if (!entry) {
@@ -3875,12 +4038,8 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/overview') {
       const range = rangeFromSearchParams(url.searchParams);
       const compare = wantCompare(url.searchParams);
-      const ttl = range.closed ? 600000 : 15000;
-      const cacheKey = `overview:${range.key}:${range.from}:${range.closed ? range.to : ''}:${compare ? 1 : 0}`;
-      const [raw, vctx] = await Promise.all([
-        cachedRaw(cacheKey, ttl, () => buildOverview(range, { compare })),
-        resolveViewerContext(req),
-      ]);
+      const [raw, vctx] = await readWithViewer(req,
+        loadOverview(range,compare));
       sendJson(res, 200, projectOverview(raw, vctx));
       return;
     }
@@ -3895,7 +4054,7 @@ const server = http.createServer(async (req, res) => {
       const group = String(url.searchParams.get('group') || 'all').trim() || 'all';
       const limit = url.searchParams.get('limit');
       const ttl = range.closed ? 300000 : 15000;
-      const cacheKey = `grp_gifters:${group}:${range.key}:${range.from}:${range.closed ? range.to : ''}:${limit || 30}`;
+      const cacheKey = `grp_gifters:${group}:${rangeKey(range)}:${limit || 30}`;
       const payload = await cachedJson(cacheKey, ttl, () => buildGroupGifters(range, group, limit));
       sendJson(res, 200, payload);
       return;
@@ -3908,8 +4067,8 @@ const server = http.createServer(async (req, res) => {
       const limit = url.searchParams.get('limit');
       const sort = url.searchParams.get('sort') === 'peak' ? 'peak' : 'time';
       const ttl = range.closed ? 600000 : 30000;
-      const cacheKey = `highlights:${range.key}:${range.from}:${range.closed ? range.to : ''}:${roomFilter || 'all'}:${limit || 30}:${sort}`;
-      const raw = await cachedRaw(cacheKey, ttl, () => buildHighlights(range, { roomId: roomFilter, limit, sort }));
+      const cacheKey = `highlights:${rangeKey(range)}:${roomFilter || 'all'}:${limit || 30}:${sort}`;
+      const raw = await cachedRaw(cacheKey, ttl, () => buildHighlights(range, { roomId: roomFilter, limit, sort }), analysisOptions(range));
       const items = await Promise.all(
         (raw.items || []).map(async (ev) => ({
           ...ev,
@@ -3939,7 +4098,7 @@ const server = http.createServer(async (req, res) => {
         }
       }
       const winSec = url.searchParams.get('window_sec');
-      const replay = await buildHighlightReplay(room, tsMs, winSec, vctx);
+      const replay = await runAnalysis(() => buildHighlightReplay(room, tsMs, winSec, vctx), { long: false });
       if (!replay) {
         sendJson(res, 404, { error: 'room not found' });
         return;
@@ -3953,7 +4112,7 @@ const server = http.createServer(async (req, res) => {
       const roomFilter = room && room !== 'all' ? room : null;
       const days = clampInt(url.searchParams.get('days'), 60, 7, 180);
       const cacheKey = `attendance:${roomFilter || 'all'}:${days}`;
-      const payload = await cachedJson(cacheKey, 30000, () => buildAttendance(roomFilter, days));
+      const payload = await cachedJson(cacheKey, 30000, () => runAnalysis(() => buildAttendance(roomFilter, days), { long: days > 30 }));
       if (payload === 'null') {
         apiCache.delete(cacheKey);
         sendJson(res, 404, { error: 'room not found' });
@@ -3975,12 +4134,10 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const range = rangeFromSearchParams(url.searchParams);
-      const ttl = range.closed ? 300000 : 15000;
-      const cacheKey = `pk:${a}:${b}:${range.key}:${range.from}:${range.closed ? range.to : ''}`;
-      const [raw, vctx] = await Promise.all([
-        cachedRaw(cacheKey, ttl, () => buildPk(a, b, range)),
-        resolveViewerContext(req),
-      ]);
+      const ttl = range.closed ? 300000 : 45000;
+      const cacheKey = `pk:${a}:${b}:${rangeKey(range)}`;
+      const [raw, vctx] = await readWithViewer(req,
+        cachedRaw(cacheKey, ttl, () => buildPk(a, b, range), analysisOptions(range)));
       if (!raw) {
         rawCache.delete(cacheKey);
         sendJson(res, 404, { error: 'room not found' });
@@ -3994,12 +4151,14 @@ const server = http.createServer(async (req, res) => {
       const dateParam = String(url.searchParams.get('date') || '').trim();
       const todayStr = shYmd(Date.now());
       const targetDate = dateParam || todayStr;
+      if (!parseDateParam(targetDate)) {
+        sendJson(res,400,{ error:'invalid date format, expected YYYY-MM-DD' });
+        return;
+      }
       const ttl = targetDate === todayStr ? 30000 : 300000;
-      const cacheKey = `digest:${targetDate}`;
-      const [raw, vctx] = await Promise.all([
-        cachedRaw(cacheKey, ttl, () => buildDigest(targetDate)),
-        resolveViewerContext(req),
-      ]);
+      const cacheKey = `digest:${targetDate}:${todayStr}`;
+      const [raw, vctx] = await readWithViewer(req,
+        cachedRaw(cacheKey, ttl, () => buildDigest(targetDate)));
       if (!raw) {
         rawCache.delete(cacheKey);
         sendJson(res, 400, { error: 'invalid date format, expected YYYY-MM-DD' });
@@ -4027,6 +4186,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/member/ledger') {
+      res.setHeader('Cache-Control', 'private, no-store');
       const vctx = await resolveViewerContext(req);
       if (!vctx.member) {
         sendJson(res, 401, { error: '请先登录水友账号' });
@@ -4040,23 +4200,59 @@ const server = http.createServer(async (req, res) => {
       const room = String(url.searchParams.get('room') || '').trim() || null;
       const group = String(url.searchParams.get('group') || 'all').trim() || 'all';
       const sort = url.searchParams.get('sort') === 'output' ? 'output' : 'spend';
-      const [user_detail, consumer_detail] = await Promise.all([
-        buildUserDetail(vctx.selfHuyaUid, range, {
-          roomId: room,
-          chatBeforeId: url.searchParams.get('chat_before_id'),
-          giftBeforeId: url.searchParams.get('gift_before_id'),
-          chatLimit: url.searchParams.get('chat_limit'),
-          giftLimit: url.searchParams.get('gift_limit'),
-          chatQ: url.searchParams.get('q'),
-          vctx,
-        }),
-        buildConsumerDetail(vctx.selfHuyaUid, range, { group, sort, vctx }),
-      ]);
+      const chatBeforeId = url.searchParams.get('chat_before_id');
+      const giftBeforeId = url.searchParams.get('gift_before_id');
+      const chatLimit = url.searchParams.get('chat_limit');
+      const giftLimit = url.searchParams.get('gift_limit');
+      const chatQ = url.searchParams.get('q');
+      const canCacheLedger = !chatBeforeId && !giftBeforeId && !chatQ;
+      const computeLedger = async () => {
+        if (!room) {
+          const user_detail = await buildUserDetail(vctx.selfHuyaUid, range, {
+            roomId: null,
+            chatBeforeId,
+            giftBeforeId,
+            chatLimit,
+            giftLimit,
+            chatQ,
+            vctx,
+          });
+          const consumer_detail = await buildConsumerDetail(vctx.selfHuyaUid, range, {
+            group,
+            sort,
+            vctx,
+            preloadedUserFull: user_detail,
+          });
+          return { user_detail, consumer_detail };
+        }
+        const [user_detail, consumer_detail] = await Promise.all([
+          buildUserDetail(vctx.selfHuyaUid, range, {
+            roomId: room,
+            chatBeforeId,
+            giftBeforeId,
+            chatLimit,
+            giftLimit,
+            chatQ,
+            vctx,
+          }),
+          buildConsumerDetail(vctx.selfHuyaUid, range, { group, sort, vctx }),
+        ]);
+        return { user_detail, consumer_detail };
+      };
+      let ledgerData;
+      const runLedger = () => runAnalysis(computeLedger, analysisOptions(range));
+      if (canCacheLedger && req.privacyVersion === privacyVersion) {
+        const lKey = `ledger:${vctx.selfHuyaUid}:${rangeKey(range)}:${room || 'all'}:${group}:${sort}:${chatLimit || ''}:${giftLimit || ''}`;
+        const lTtl = range.closed ? 60000 : 30000;
+        ledgerData = await cachedLedger(lKey, lTtl, runLedger);
+      } else {
+        ledgerData = await runLedger();
+      }
       sendJson(res, 200, {
         member: vctx.member,
         range: { key: range.key, from: range.from, to: range.to, label: range.label },
-        user_detail,
-        consumer_detail,
+        user_detail: ledgerData.user_detail,
+        consumer_detail: ledgerData.consumer_detail,
       });
       return;
     }
@@ -4073,7 +4269,7 @@ const server = http.createServer(async (req, res) => {
       const range = rangeFromSearchParams(url.searchParams, true);
       const group = String(url.searchParams.get('group') || 'all').trim() || 'all';
       const sort = url.searchParams.get('sort') === 'output' ? 'output' : 'spend';
-      const detail = await buildConsumerDetail(uid, range, { group, sort, vctx });
+      const detail = await runAnalysis(() => buildConsumerDetail(uid, range, { group, sort, vctx }), analysisOptions(range));
       if (!detail) {
         sendJson(res, 404, { error: 'consumer not found' });
         return;
@@ -4095,7 +4291,7 @@ const server = http.createServer(async (req, res) => {
       const range = rangeFromSearchParams(url.searchParams, true);
       const room = String(url.searchParams.get('room') || '').trim() || null;
       const vctx = await resolveViewerContext(req);
-      sendJson(res, 200, await searchUsers(range, url.searchParams.get('q'), room, vctx));
+      sendJson(res, 200, await runAnalysis(() => searchUsers(range, url.searchParams.get('q'), room, vctx), analysisOptions(range)));
       return;
     }
 
@@ -4109,7 +4305,7 @@ const server = http.createServer(async (req, res) => {
       const beforeId = url.searchParams.get('before_id');
       const limit = url.searchParams.get('limit');
       const vctx = await resolveViewerContext(req);
-      sendJson(res, 200, await searchChats(range, url.searchParams.get('q'), { roomId: room, beforeId, limit, vctx }));
+      sendJson(res, 200, await runAnalysis(() => searchChats(range, url.searchParams.get('q'), { roomId: room, beforeId, limit, vctx }), analysisOptions(range)));
       return;
     }
 
@@ -4124,7 +4320,7 @@ const server = http.createServer(async (req, res) => {
       }
       const range = rangeFromSearchParams(url.searchParams, true);
       const room = String(url.searchParams.get('room') || '').trim() || null;
-      const detail = await buildUserDetail(uid, range, {
+      const detail = await runAnalysis(() => buildUserDetail(uid, range, {
         roomId: room,
         chatBeforeId: url.searchParams.get('chat_before_id'),
         giftBeforeId: url.searchParams.get('gift_before_id'),
@@ -4132,7 +4328,7 @@ const server = http.createServer(async (req, res) => {
         giftLimit: url.searchParams.get('gift_limit'),
         chatQ: url.searchParams.get('q'),
         vctx,
-      });
+      }), analysisOptions(range));
       if (!detail) {
         sendJson(res, 404, { error: 'user not found' });
         return;
@@ -4146,12 +4342,10 @@ const server = http.createServer(async (req, res) => {
       const roomId = decodeURIComponent(m[1]);
       const range = rangeFromSearchParams(url.searchParams);
       const compare = wantCompare(url.searchParams);
-      const ttl = range.closed ? 300000 : 12000;
-      const cacheKey = `room:${roomId}:${range.key}:${range.from}:${range.closed ? range.to : ''}:${compare ? 1 : 0}`;
-      const [raw, vctx] = await Promise.all([
-        cachedRaw(cacheKey, ttl, () => buildRoomDetail(roomId, range, { compare })),
-        resolveViewerContext(req),
-      ]);
+      const ttl = range.closed ? 300000 : 45000;
+      const cacheKey = `room:${roomId}:${rangeKey(range)}:${compare ? 1 : 0}`;
+      const [raw, vctx] = await readWithViewer(req,
+        cachedRaw(cacheKey, ttl, () => buildRoomDetail(roomId, range, { compare }), analysisOptions(range)));
       if (!raw) {
         rawCache.delete(cacheKey);
         sendJson(res, 404, { error: 'room not found' });
@@ -4163,7 +4357,11 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { error: 'not found' });
   } catch (e) {
-    log(`[http] ${req.url} error: ${e.message}`);
+    if (e instanceof AnalysisBusy) {
+      sendJson(res, 503, { error: '统计服务繁忙，请稍后重试' }, { 'Retry-After':'3' });
+      return;
+    }
+    log('[http] request failed ' + JSON.stringify({route,code:errorCode(e)}));
     sendJson(res, 500, { error: 'internal error' });
   }
 });
@@ -4198,14 +4396,14 @@ async function warmHotCaches() {
     const r7d = getRange('7d', null, null, false);
     const allRooms = (await getRooms()).map(roomBase);
     const nickMap = new Map(allRooms.map((r) => [String(r.room_id), String(r.nick || r.room_id)]));
-    await cachedRaw(`overview:today:${today.from}::1`, 15000, () => buildOverview(today, { compare: true }));
-    await getConsumersBaseCached(today, 'all', null, nickMap);
-    await getConsumersBaseCached(r7d, 'all', null, nickMap);
+    await loadOverview(today,true,true);
+    await getConsumersBaseCached(today, 'all', null, nickMap,true);
+    await getConsumersBaseCached(r7d, 'all', null, nickMap,true);
     const todayStr = shYmd(Date.now());
-    await cachedRaw(`digest:${todayStr}`, 30000, () => buildDigest(todayStr));
+    await cachedRaw(`digest:${todayStr}:${todayStr}`, 30000, () => buildDigest(todayStr), {optional:true});
     log('[cache] warmed raw hot caches (overview, consumersBase today/7d, digest)');
   } catch (e) {
-    log(`[cache] warm error: ${e && e.message || e}`);
+    log(e instanceof AnalysisBusy ? '[cache] warm skipped: busy' : '[cache] warm failed code='+errorCode(e));
   }
 }
 

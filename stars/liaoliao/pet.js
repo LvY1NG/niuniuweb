@@ -103,12 +103,7 @@
   const holiday = document.querySelector('[data-choice=christmas]');
   for (const type of ['pointerenter','pointerdown','focus']) holiday.addEventListener(type, warmHolidayPet);
   menu.addEventListener('pointerenter', warmChoices, {once:true});
-  addEventListener('load', () => {
-    if (!store.mini && !document.hidden && !/2g/.test(navigator.connection?.effectiveType)) {
-      if (window.requestIdleCallback) requestIdleCallback(warmChoices);
-      else setTimeout(warmChoices, 600);
-    }
-  }, {once:true});
+
 
   // say 不传就用这个动作自带的台词；hold 是台词停留多久；href 让气泡可以点
   const resting=()=>store.mode==='auto'?(selected()==='H'?1:0):store.rest||0;
@@ -249,9 +244,7 @@
     const ticket=++serial;
     replay.disabled=true;replay.textContent='加载中…';
     try{
-      const clip=await import('/stars/liaoliao/picks/'+fitting+action+'.js');
-      if(ticket!==serial||!panel.open)return;
-      film.src=clip.default;film.muted=true;
+      film.src='/stars/liaoliao/picks/'+fitting+action+'.mp4';film.muted=true;
       await film.play();
       if(ticket!==serial)return;
       film.hidden=false;outfit.hidden=true;

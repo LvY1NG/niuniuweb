@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readJsonBody, verifySameOriginPost } from './cosmos.mjs';
 
 // 只在首次初始化时写入，此后和团队创建的攻略一样可以编辑、下架、删除。
 export function starterGuides() {
@@ -36,9 +35,8 @@ export function starterGuides() {
 export async function postgresGuides(db) {
   await db.withTx(async tx => {
     await tx.qRun(`CREATE TABLE IF NOT EXISTS liaoliao_guides (
-      id TEXT PRIMARY KEY, version INTEGER NOT NULL, published JSONB, draft JSONB
+      id TEXT PRIMARY KEY, version INTEGER NOT NULL, author TEXT, published JSONB, draft JSONB
     )`);
-    await tx.qRun('ALTER TABLE liaoliao_guides ADD COLUMN IF NOT EXISTS author TEXT');
     await tx.qRun(`CREATE TABLE IF NOT EXISTS liaoliao_guide_editors (
       member_id BIGINT PRIMARY KEY REFERENCES member_users(id) ON DELETE CASCADE
     )`);
@@ -54,8 +52,16 @@ export async function postgresGuides(db) {
     list: (actor, reviewing) => actor
       ? db.qAll(`SELECT id, version, author, published, draft FROM liaoliao_guides
           WHERE published IS NOT NULL OR draft->>'writer' = ?
-          OR (? AND (draft->>'pending' = 'true' OR draft->>'writer' IS NULL))`, actor, reviewing)
-      : db.qAll('SELECT id, published FROM liaoliao_guides WHERE published IS NOT NULL'),
+          OR (? AND (draft->>'pending' = 'true' OR draft->>'withdrawn' = 'true' OR draft->>'writer' IS NULL))
+          ORDER BY id ASC LIMIT 200`, actor, reviewing)
+      : db.qAll('SELECT id, published FROM liaoliao_guides WHERE published IS NOT NULL ORDER BY id ASC LIMIT 200'),
+    countDrafts: async (actor) => {
+      const r = await db.qGet(
+        "SELECT COUNT(*)::int AS c FROM liaoliao_guides WHERE published IS NULL AND draft->>'writer' = ?",
+        actor
+      );
+      return Number(r && r.c) || 0;
+    },
     get: id => db.qGet('SELECT id, version, author, published, draft FROM liaoliao_guides WHERE id = ?', id),
     isEditor: id => db.qGet('SELECT member_id FROM liaoliao_guide_editors WHERE member_id = ?', id),
     editors: () => db.qAll(`SELECT u.id, u.username FROM liaoliao_guide_editors e
@@ -90,36 +96,38 @@ function readArticle(body) {
   return { title, category, summary, steps, updated: Date.now() };
 }
 
-// 老版的无署名草稿仍归管理员维护。私人草稿只在提交后对审核人开放。
+// 老版的无署名草稿及管理员已撤回的下架稿仍归管理员维护。私人草稿只在提交后对审核人开放。
 function access(row, actor, reviewing) {
   const mine = Boolean(actor && row.author === actor);
   const ownDraft = Boolean(row.draft && (row.draft.writer ? row.draft.writer === actor : reviewing));
-  const canEdit = !row.draft?.pending && (row.draft ? ownDraft : mine || reviewing);
-  const canDelete = canEdit && (row.published ? reviewing : ownDraft);
+  const withdrawnByMod = Boolean(row.draft && row.draft.withdrawn === true);
+  const canEdit = !row.draft?.pending && (row.draft ? (ownDraft || (reviewing && withdrawnByMod)) : mine || reviewing);
+  const canDelete = canEdit && (row.published ? reviewing : (ownDraft || (reviewing && withdrawnByMod)));
   return { mine, ownDraft, canEdit, canDelete };
 }
 
 function visibleArticle(row, actor, reviewing) {
   const { id, published, version, draft } = row;
   const rights = access(row, actor, reviewing);
+  const withdrawnByMod = Boolean(draft && draft.withdrawn === true);
   if (!reviewing && !rights.mine && !rights.ownDraft) return published ? { id, published } : null;
   const result = { id, published, version, ...rights };
-  if (rights.ownDraft || (reviewing && draft?.pending)) {
+  if (rights.ownDraft || (reviewing && (draft?.pending || withdrawnByMod))) {
     const { writer, ...content } = draft;
     result.draft = content;
   }
   return published || result.draft ? result : null;
 }
 
-export function createGuideHandler(store, auth, preview = false) {
+export function createGuideHandler(store, auth) {
   return async (req, res, send) => {
     const fail = (status, error) => send(res, status, { error });
     if (!['POST', 'GET'].includes(req.method)) return fail(405, '请求方式不支持');
     let body;
     if (req.method === 'POST') {
-      if (!verifySameOriginPost(req, res, send)) return;
+      if (!auth.verifySameOriginPost(req, res, send)) return;
       try {
-        body = await readJsonBody(req, 300 * 1024);
+        body = await auth.readJsonBody(req, 300 * 1024);
       } catch {
         return fail(400, '请检查攻略格式或缩短正文');
       }
@@ -130,8 +138,7 @@ export function createGuideHandler(store, auth, preview = false) {
     const reviewing = owner || Boolean(member && await store.isEditor(member.id));
     const actor = owner ? 'admin:' + admin.id : member ? 'member:' + member.id : '';
     if (req.method === 'GET') {
-      const account = { preview, owner, reviewing, actor, username: owner ? admin.username : member?.username || '' };
-      if (new URL(req.url, 'http://localhost').searchParams.has('session')) return send(res, 200, account);
+      const account = { owner, reviewing, actor, username: owner ? admin.username : member?.username || '' };
       const rows = await store.list(actor, reviewing);
       return send(res, 200, {
         ...account,
@@ -141,7 +148,7 @@ export function createGuideHandler(store, auth, preview = false) {
     }
     if (!owner && !member) return fail(401, '请先登录主站水友账号，再操作小课堂');
     // 以会话判定权限。编辑期间其他标签页可能已切换到另一位有权限的成员。
-    if (body.actor !== undefined && body.actor !== actor) return fail(409, '登录账号已切换，请先复制修改内容，再用原账号登录。');
+    if (body.actor !== actor) return fail(409, '登录账号已切换，请先复制修改内容，再用原账号登录。');
     const { action, id, version } = body;
     if (action === 'grant' || action === 'revoke') {
       if (!owner) return fail(403, '只有总站长能设置攻略管理员');
@@ -169,10 +176,18 @@ export function createGuideHandler(store, auth, preview = false) {
         if (row && !rights.canEdit) return fail(403, '无法编辑他人的草稿或正在审核的内容');
         const content = readArticle(body);
         if (!content) return fail(400, action === 'draft' ? '请填写草稿标题，并检查各字段长度' : '请填写标题、分类、简介和 1–40 个非空步骤，每步最多 2000 字');
+        if (typeof auth.checkSubmissionSafety === 'function') {
+          const safety = auth.checkSubmissionSafety([content.title, content.category, content.summary, ...content.steps]);
+          if (safety && !safety.ok) return fail(400, safety.error || '攻略内容包含不合规信息，请修改后再试');
+        }
         const draft = { ...content, writer: actor, pending: action === 'submit' };
         if (draft.pending) draft.submittedBy = owner ? '总站长' : member.username;
         else if (row?.draft?.feedback) draft.feedback = row.draft.feedback;
         if (!row) {
+          if (!reviewing && typeof store.countDrafts === 'function') {
+            const draftCount = await store.countDrafts(actor);
+            if (draftCount >= 30) return fail(429, '未发布草稿数量已达上限（30 篇），请先清理或送审已有草稿');
+          }
           const articleId = randomUUID();
           await store.create({ id: articleId, author: actor, version: 1, published: null, draft });
           return send(res, 201, { id: articleId });
@@ -180,7 +195,8 @@ export function createGuideHandler(store, auth, preview = false) {
         next.draft = draft;
       } else if (action === 'withdraw') {
         if (!row.published) return conflict();
-        next.draft ??= { ...row.published, writer: row.author || actor, pending: false };
+        if (row.draft) return fail(409, '该攻略存在未处理的修订草稿，请先审核或清理草稿后再撤回');
+        next.draft = { ...row.published, writer: row.author || actor, pending: false, withdrawn: true, withdrawnBy: actor };
         next.published = null;
       } else if (action === 'discard') {
         if (!row.published || !rights.ownDraft || !rights.canEdit) return fail(403, '只能丢弃自己的未提交修改');

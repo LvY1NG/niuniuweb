@@ -2,6 +2,14 @@
 (function (global) {
   'use strict';
 
+  function cosmeticClass(items,category){
+    var row=(Array.isArray(items)?items:[]).find(function(x){return x.category===category && (category==='frame'?/^frame-(golden-orbit|nebula|supernova|egg|bull|dual|egg-crown|bull-crown)$/:/^nick-(egg|bull|rose|dual|gold|aurora)$/).test(x.item_id)});
+    return row?' nnc-'+row.item_id:'';
+  }
+  function decoratedNote(n){
+    var frame=cosmeticClass(n.cosmetics,'frame'),nick=cosmeticClass(n.cosmetics,'nickname');
+    return (frame?'<span class="nnc-wall-avatar'+frame+'">'+esc(String(n.nick||'牛').slice(0,1))+'</span>':'')+'<span class="nnc-wall-nick'+nick+'">@'+esc(n.nick)+'</span>';
+  }
   function esc(s) {
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -18,29 +26,36 @@
     var wd = d.getUTCDay(); // 0=周日,1=周一..6=周六
     return wd === 0 ? 6 : (wd - 1);
   }
-  function readFileAsDataUrl(file) {
+  function readFileAsDataUrl(file, opts) {
+    var maxDim = (opts && opts.maxDim) || 1600;
+    var quality = (opts && opts.quality) || 0.82;
     return new Promise(function (resolve, reject) {
       var fr = new FileReader();
       fr.onload = function () {
         var raw = fr.result;
-        if (!file || file.type === 'image/gif' || file.size <= 320 * 1024) { resolve(raw); return; }
+        if (!file || file.type === 'image/gif') { resolve(raw); return; }
         var img = new Image();
         img.onload = function () {
           try {
-            var maxDim = 1600;
             var w = img.naturalWidth || img.width;
             var h = img.naturalHeight || img.height;
+            var needResize = Math.max(w, h) > maxDim;
+            if (!needResize && file.size <= 150 * 1024) { resolve(raw); return; }
             var sc = Math.min(1, maxDim / Math.max(w, h));
             var nw = Math.max(1, Math.round(w * sc));
             var nh = Math.max(1, Math.round(h * sc));
             var cv = document.createElement('canvas');
             cv.width = nw; cv.height = nh;
             var ctx = cv.getContext('2d');
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, nw, nh);
             ctx.drawImage(img, 0, 0, nw, nh);
-            var out = cv.toDataURL('image/jpeg', 0.82);
-            resolve(out.length < raw.length ? out : raw);
+            var out = cv.toDataURL('image/webp', quality);
+            if (!/^data:image\/webp/i.test(out)) {
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, nw, nh);
+              ctx.drawImage(img, 0, 0, nw, nh);
+              out = cv.toDataURL('image/jpeg', quality);
+            }
+            resolve((needResize || out.length < raw.length) ? out : raw);
           } catch { resolve(raw); }
         };
         img.onerror = function () { resolve(raw); };
@@ -66,10 +81,12 @@
         '<div class="sm-notice-list">' +
           (notices.length ? notices.slice(0, 5).map(function (n) {
             var kCls = n.kind === '请假' ? ' is-leave' : (n.kind === '活动' ? ' is-act' : '');
+            var rawLink = String(n.link || '').trim();
+            var safeLink = /^(#|\/(?!\/)|https?:\/\/)/i.test(rawLink) ? rawLink : '';
             return '<div class="sm-notice-row">' +
               '<span class="sm-n-date">' + esc(n.date || '最新') + '</span>' +
               '<span class="sm-n-kind' + kCls + '">' + esc(n.kind || '公告') + '</span>' +
-              '<div class="sm-n-txt">' + esc(n.text) + (n.link ? ('<br><a class="sm-n-link" href="' + esc(n.link) + '">' + esc(n.link_text || '去看看') + '<svg class="ni-ico ni-ico-r" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9"/><path d="M8.5 4l4 4-4 4"/></svg></a>') : '') + '</div>' +
+              '<div class="sm-n-txt">' + esc(n.text) + (safeLink ? ('<br><a class="sm-n-link" href="' + esc(safeLink) + '">' + esc(n.link_text || '去看看') + '<svg class="ni-ico ni-ico-r" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9"/><path d="M8.5 4l4 4-4 4"/></svg></a>') : '') + '</div>' +
             '</div>';
           }).join('') : '<div style="font-size:13px;color:var(--sm-muted)">暂无最新公告，欢迎随时逛逛切片、画廊与留言墙。</div>') +
         '</div>' +
@@ -289,7 +306,7 @@
       '</div>' +
       (stickers.length ? '<div class="sm-sticker-board"><div class="sm-sticker-grid">' + stickers.map(function (g) {
         return '<article class="sm-sticker">' +
-          '<img src="' + esc(g.image_url) + '" alt="' + esc(g.title) + '" data-sm-lb="' + g.id + '" loading="lazy">' +
+          '<img src="' + esc(g.thumb_url || g.preview_url || g.image_url) + '" alt="' + esc(g.title) + '" data-sm-lb="' + g.id + '" loading="lazy" decoding="async">' +
           '<div class="sm-st-name">' + esc(g.title) + '</div>' +
           '<div class="sm-st-acts"><button type="button" data-sm-copy="' + esc(g.image_url) + '">复制</button><a href="' + esc(g.image_url) + '" download data-sm-dl="' + g.id + '">保存</a></div>' +
         '</article>';
@@ -325,7 +342,7 @@
       '</div>' +
       (list.length ? '<div class="sm-gal-masonry">' + list.map(function (g) {
         return '<article class="sm-gal-card">' +
-          '<img src="' + esc(g.image_url) + '" alt="' + esc(g.title) + '" data-sm-lb="' + g.id + '" loading="lazy">' +
+          '<img src="' + esc(g.preview_url || g.thumb_url || g.image_url) + '" alt="' + esc(g.title) + '" data-sm-lb="' + g.id + '" loading="lazy" decoding="async">' +
           '<div class="sm-gal-cap">' +
             '<div style="min-width:0"><div class="sm-gal-t">' + esc(g.title) + '</div><div class="sm-gal-sub">@' + esc(g.author_nick || '水友分享') + verifiedBadge(g.member_verified) + (g.kind === 'fanart' ? ' · 粉丝二创' : '') + '</div></div>' +
             '<a class="sm-gal-dl" href="' + esc(g.image_url) + '" download data-sm-dl="' + g.id + '">原图<svg class="ni-ico ni-ico-d" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.2v6.6"/><path d="M5 7.2l3 3 3-3"/><path d="M3.2 12.6h9.6"/></svg></a>' +
@@ -348,7 +365,7 @@
   }
 
   function renderWallPage(d) {
-    var cleanName = String(d.star.name || '').replace(/【牛牛】/g, '');
+    var cleanName = String((d && d.star && d.star.name) || '').replace(/【牛牛】/g, '');
     var notes = Array.isArray(d.notes) ? d.notes : [];
     return '<div class="sm-sec" style="margin-top:0">' +
       '<div class="sm-sec-head">' +
@@ -368,7 +385,7 @@
           (n.pinned ? '<div class="sm-note-pin">📌 站长置顶便签</div>' : '') +
           '<div class="sm-note-txt">' + esc(n.content) + '</div>' +
           '<div class="sm-note-foot">' +
-            '<span>@' + esc(n.nick) + verifiedBadge(n.member_verified, '✓ 已认证虎牙') + '</span>' +
+            '<span>' + decoratedNote(n) + verifiedBadge(n.member_verified, '✓ 已认证虎牙') + '</span>' +
             '<button type="button" class="sm-like-btn" data-sm-like="' + n.id + '">♥ ' + fmtInt(n.likes) + '</button>' +
           '</div>' +
         '</article>';
@@ -378,7 +395,7 @@
 
   /* 6. 独立水友投稿中心 */
   function renderSubmitPage(d, ui) {
-    var cleanName = String(d.star.name || '').replace(/【牛牛】/g, '');
+    var cleanName = String((d && d.star && d.star.name) || '').replace(/【牛牛】/g, '');
     var kind = (ui && ui.submitKind) || 'clip';
     var tabs = [
       ['clip', '🎬 投稿名场面切片'],
@@ -390,9 +407,9 @@
     if (kind === 'clip') {
       fields =
         '<div class="sm-field"><label>切片标题 *</label><input class="sm-inp" name="title" required maxlength="80" placeholder="例如：1v4 极限翻盘名场面"></div>' +
-        '<div class="sm-field"><label>视频外链 *（B站 / 抖音 / 虎牙链接）</label><input class="sm-inp" name="url" type="url" required placeholder="https://www.bilibili.com/video/BV..."></div>' +
-        '<div class="sm-field"><label>自定义封面图（选填，≤ 8MB）</label><input class="sm-inp" name="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></div>' +
-        '<div class="sm-field"><label>你的署名</label><input class="sm-inp" name="author_nick" maxlength="24" placeholder="匿名水友"></div>';
+        '<div class="sm-field"><label>视频外链 *（B站 / 抖音 / 虎牙链接，贴 B站 BV 链接留空封面将自动补全）</label><input class="sm-inp" name="url" type="url" required placeholder="https://www.bilibili.com/video/BV..."></div>' +
+        '<div class="sm-field"><label>自定义封面图（选填，原图 ≤ 8MB，自动压缩为 WebP；GIF ≤ 3MB）</label><input class="sm-inp" name="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></div>' +
+        '<div class="sm-field"><label>你的署名（登录并绑定虎牙后连续投稿额度更高）</label><input class="sm-inp" name="author_nick" maxlength="24" placeholder="匿名水友"></div>';
     } else if (kind === 'meme') {
       fields =
         '<div class="sm-field"><label>梗名 / 黑话 *</label><input class="sm-inp" name="term" required maxlength="40" placeholder="输入直播间高频黑话"></div>' +
@@ -408,7 +425,7 @@
           '<option value="fanart">粉丝二创</option>' +
         '</select></div>' +
         '<div class="sm-field"><label>作品标题 *</label><input class="sm-inp" name="title" required maxlength="60" placeholder="给这张美图或表情包起个名字"></div>' +
-        '<div class="sm-field"><label>选择图片 *（PNG / JPG / WebP / GIF，≤ 8MB）</label><input class="sm-inp" name="file" type="file" required accept="image/png,image/jpeg,image/webp,image/gif"></div>' +
+        '<div class="sm-field"><label>选择图片 *（PNG / JPG / WebP 自动压缩；GIF ≤ 3MB）</label><input class="sm-inp" name="file" type="file" required accept="image/png,image/jpeg,image/webp,image/gif"></div>' +
         '<div class="sm-field"><label>你的署名</label><input class="sm-inp" name="author_nick" maxlength="24" placeholder="水友分享"></div>';
     }
 
@@ -423,7 +440,7 @@
         }).join('') +
       '</div>' +
       '<form class="sm-card sm-sub-box" id="smSubmitForm" data-sm-kind="' + esc(kind) + '">' +
-        '<div style="font-size:13px;color:var(--sm-muted)">投递至 <b>' + esc(cleanName) + '</b> 专属主页，提交后立即公开展示（管理员可随时巡检下架违规内容）。</div>' +
+        '<div style="font-size:13px;color:var(--sm-muted)">投递至 <b>' + esc(cleanName || '本主播') + '</b> 专属主页，提交后立即公开展示（管理员可随时巡检下架违规内容）。</div>' +
         fields +
         '<div><button type="submit" class="sm-btn sm-btn-solid" id="smSubmitBtn">立即发布上架</button></div>' +
       '</form>' +
@@ -558,8 +575,11 @@
           fd.forEach(function (v, k) { if (typeof v === 'string') payload[k] = v; });
           var fi = sf.querySelector('input[type="file"]');
           if (fi && fi.files && fi.files[0]) {
-            if (fi.files[0].size > 8 * 1024 * 1024) throw new Error('图片超过 8MB 上限');
-            var b64 = await readFileAsDataUrl(fi.files[0]);
+            var upFile = fi.files[0];
+            if (upFile.type === 'image/gif' && upFile.size > 3 * 1024 * 1024) throw new Error('动图 GIF 不能超过 3MB');
+            if (upFile.size > 8 * 1024 * 1024) throw new Error('原图超过 8MB 上限');
+            var b64 = await readFileAsDataUrl(upFile, apiType === 'clip' ? { maxDim: 960, quality: 0.80 } : { maxDim: 1600, quality: 0.82 });
+            if (upFile.type !== 'image/gif' && b64.length > 2.8 * 1024 * 1024) throw new Error('压缩后图片仍超过 2MB，请换一张小一点的图片');
             if (apiType === 'clip') payload.cover_data = b64;
             else payload.image_data = b64;
           }
@@ -567,7 +587,13 @@
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
           });
           var j = await r.json();
-          if (!r.ok) throw new Error(j.error || '提交失败');
+          if (!r.ok) {
+            var errMsg = j.error || '提交失败';
+            if (r.status === 429 && j.retry_after_sec && errMsg.indexOf(String(j.retry_after_sec)) < 0) {
+              errMsg += '（请约 ' + j.retry_after_sec + ' 秒后再试）';
+            }
+            throw new Error(errMsg);
+          }
           sf.reset();
           ctx.toast(j.message || '投稿成功，已立即公开上架！');
           refreshStarData();

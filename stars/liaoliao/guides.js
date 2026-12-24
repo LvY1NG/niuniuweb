@@ -83,13 +83,12 @@ window.LiaoliaoGuides = function({ esc, toast }) {
     panel.innerHTML = `<div class="g-cover">
         <div class="g-row g-between"><h2>了了小课堂</h2><div class="g-row">
           ${state.owner ? '<button class="g-button" data-team>管理成员</button>' : ''}
-          <button class="g-button primary" data-write>＋ 写攻略</button>
+          ${state.readOnly ? '<small>本地只读预览</small>' : '<button class="g-button primary" data-write>＋ 写攻略</button>'}
         </div></div>
         <p>遇到了什么问题？搜一搜，跟着步骤慢慢来。</p>
         <label class="g-search">${icon('search')}<input type="search" aria-label="搜索攻略" placeholder="试试搜「麦克风」「截图」或「回声」" value="${esc(query)}" maxlength="100"></label>
-        ${state.preview && !state.username ? '<button class="g-link g-local" data-owner>体验本地站长</button>' : ''}
-        ${state.owner && !state.preview ? '<button class="g-link g-local" data-admin-out>退出总站长账号</button>' : ''}
-        <img src="/stars/liaoliao/assets/postbird.png" alt="" width="410" height="350">
+        ${state.owner ? '<button class="g-link g-local" data-admin-out>退出总站长账号</button>' : ''}
+        <img loading="lazy" decoding="async" src="/stars/liaoliao/assets/postbird.png" alt="" width="410" height="350">
       </div>
       <div class="g-row g-tabs" aria-label="攻略分类">
         ${['', ...categories].map(cat => `<button data-cat="${esc(cat)}" aria-pressed="${!shelf && category === cat}">${esc(cat || '全部攻略')}</button>`).join('')}
@@ -105,10 +104,9 @@ window.LiaoliaoGuides = function({ esc, toast }) {
       if (shelf) { query = ''; refresh(); }
       else render();
     };
-    panel.querySelector('[data-write]').onclick = startWriting;
+    const write = panel.querySelector('[data-write]');
+    if (write) write.onclick = startWriting;
     if (state.owner) panel.querySelector('[data-team]').onclick = team;
-    const demo = panel.querySelector('[data-owner]');
-    if (demo) demo.onclick = () => switchSession(base + '/owner');
     const signOut = panel.querySelector('[data-admin-out]');
     if (signOut) signOut.onclick = () => switchSession('/api/admin/logout');
     results();
@@ -162,7 +160,6 @@ window.LiaoliaoGuides = function({ esc, toast }) {
     dialog.classList.toggle('g-wide', wide);
     dialog.innerHTML = `<div class="g-row g-between"><h2 id="guide-heading">${esc(title)}</h2>
       <button type="button" aria-label="关闭" class="g-close">×</button></div>
-      ${state.preview ? '<small class="g-local">本地演示 · 账号与攻略仅保存在本机，请勿使用真实密码。</small>' : ''}
       ${html}<div role="alert"></div>`;
     find('.g-close').onclick = () => { if (canClose()) dialog.close(); };
     if (!dialog.open) dialog.showModal();

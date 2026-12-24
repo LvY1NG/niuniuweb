@@ -61,10 +61,9 @@ body.inside #bbView :is(.take88 time,.w-note time,.by87 a){font-family:var(--num
  body.inside #bbView :is(.identity87,.notes87) p{line-height:1.86}
 }
 @media(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){
- body #bbView :is(.filter84,.subjects87,.tools90) button,body #bbView .note87 summary svg,body #radio94 .rList button{
+ body #bbView :is(.filter84,.subjects87,.tools90) button,body #bbView .note87 summary svg{
  transition:translate .28s ease,color .22s,background-color .28s!important
  }
  body #bbView :is(.filter84,.subjects87,.tools90) button:hover{translate:0 -2px}
  body #bbView .note87 summary:hover svg{translate:3px -2px}
- body #radio94 .rList button:hover{translate:2px 0}
 }

@@ -113,7 +113,7 @@ body.inside #bbView .a-sec .m-h2{font-size:clamp(23px,2.5vw,36px)}
 .dance .cover84 img{object-position:50% 37%}
 .glasses .cover84 img{object-position:50% 57%}
 .saluteArt{position:absolute;inset:0;background:radial-gradient(ellipse at 80% 60%,#f3ecdd,#a2b9a8);color:#244d46;display:flex;align-items:center;padding-left:10%}
-.saluteArt i{position:absolute;height:210%;aspect-ratio:1;top:-2%;left:68%;transform:translateX(-50%);background:url(assets/arrival.png) 160.742% 0/150% 100% no-repeat;clip-path:inset(0 31.6% 0 27.5%)}
+.saluteArt i{position:absolute;height:210%;aspect-ratio:1;top:-2%;left:68%;transform:translateX(-50%);background:url(assets/arrival.webp) 160.742% 0/150% 100% no-repeat;clip-path:inset(0 31.6% 0 27.5%)}
 .saluteArt b{writing-mode:vertical-rl;font:600 clamp(18px,1.8vw,28px)/1.2 var(--serif);letter-spacing:.15em}
 .feature84 .filmType{display:none}
 .filmText{display:grid;gap:5px;min-width:0}

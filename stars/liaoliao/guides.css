@@ -55,6 +55,18 @@ body header .nav-submit { min-width:max-content; padding-inline:14px }
 #nnMemberDialog .nnm-input { min-width:0; font-size:16px }
 body:has(#nnMemberDialog:not([hidden]),#guide-dialog[open]) { overflow:hidden }
 
+/* 将主站入口放在原有站标下方，保留点击站标的明信片彩蛋。 */
+.star-brand { display:grid; justify-items:start; gap:2px; flex:none; color:inherit }
+.cosmos-links { display:flex; white-space:nowrap; align-items:center; font:12px/1.5 var(--serif); gap:6px }
+.cosmos-links a { color:inherit; text-decoration:none; padding-block:2px }
+.cosmos-links a:hover,.cosmos-links a:focus-visible { text-decoration:underline; text-underline-offset:3px }
+.cosmos-links a+a { border-left:1px solid currentColor; padding-left:6px }
+body:not(.inside,.past) .cosmos-links { color:#fff9ea; text-shadow:0 1px 4px #000 }
+@media(max-width:460px), (min-width:861px) and (max-width:1024px) {
+  .cosmos-links { gap:4px; font-size:11px }
+  .cosmos-links a+a { padding-left:4px }
+}
+
 /* 在小课堂范围复用当前主题，避免覆盖写真、应援墙等栏目。 */
 #guides,#guide-dialog {
   --accent:var(--accent-strong); --muted:var(--ink-dim); --sm-card:var(--surface);

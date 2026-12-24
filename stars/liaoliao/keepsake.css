@@ -29,7 +29,6 @@ body nav a.is-on:after{display:none}
 #liaoCard form button{background:#1514128c;color:white;border-radius:50%;top:24px;right:27px;height:34px;z-index:1}
 #liaoCard h2{font-size:22px;margin:12px 0 7px}
 #liaoCard p{line-height:1.85;font-size:15px}
-#posttrack{font-size:13px;letter-spacing:.04em;margin-top:11px;color:var(--card-dim)}
 .memoryPC{display:none;position:absolute;bottom:25px;right:70%;width:73px;height:48px;background:linear-gradient(155deg,#394467,#23223a);border:3px solid #353440;border-radius:6px;color:white;pointer-events:none;box-shadow:0 5px 8px #15142133}
 [data-laptop] .memoryPC{display:grid;justify-items:center;align-content:center;gap:4px}
 .memoryPC:after{content:"";position:absolute;inset:auto -9px -6px;height:5px;background:linear-gradient(#fbfbfa,#a1a3ac);border-radius:0 0 8px 8px}

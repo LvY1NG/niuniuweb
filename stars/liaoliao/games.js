@@ -1361,7 +1361,7 @@
         <button type="button" class="lg-mem-card" data-midx="${idx}" aria-label="翻开第 ${idx + 1} 张胶片卡">
           <span class="lg-mem-face lg-mem-back"><i>35MM</i><b>🐇</b></span>
           <span class="lg-mem-face lg-mem-front">
-            ${c.img ? `<img src="${esc(c.img)}" alt="${esc(c.label)}" loading="lazy">` : `<span class="lg-mem-emoji">${c.icon}</span>`}
+            ${c.img ? `<img src="${esc(c.img)}" alt="${esc(c.label)}" loading="lazy" decoding="async">` : `<span class="lg-mem-emoji">${c.icon}</span>`}
             <small>${esc(c.label)}</small>
           </span>
         </button>

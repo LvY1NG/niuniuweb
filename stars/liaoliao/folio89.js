@@ -1,7 +1,13 @@
 (()=>{
+ // 与首页和档案共用相同的原图，避免重复收录。
+ const originals = {
+   12:'photo-dusk-2', 15:'photo-dawn-1', 17:'hero-sunset', 20:'hero-summer',
+   27:'photo-dusk-1', 60:'hero-sea', 64:'photo-noon-3', 95:'photo-night-1', 97:'hero-night'
+ };
  const catalog=window.collection98.catalog.map(([id,title,key,live=key!==false,shape])=>{
   const path='/stars/liaoliao/media/folio/'+id;
-  return {id,shape,shot: key||'portrait-'+id,title,image_url:path+'.webp',cover:path+'-s.webp',live:live?path+'.mp4':''};
+  const full=originals[id]?'/stars/liaoliao/assets/'+originals[id]:path;
+  return {id,shape,shot: key||'portrait-'+id,title,image_url:full+'.webp',cover:path+'-s.webp',live:live?path+'.mp4':''};
  });
   // Each spread has a lead photograph and any number of supporting frames.
   // Keep the original shot keys stable for saved favourites.
@@ -17,9 +23,8 @@
   }
  }
  if(location.hash.startsWith('#/gallery'))warm();
- else if(!navigator.connection?.saveData){
-  addEventListener('load',()=>window.requestIdleCallback?requestIdleCallback(warm,{timeout:1400}):setTimeout(warm,300),{once:true});
-  document.querySelector('[data-route=gallery]')?.addEventListener('pointerenter',warm,{once:true});
+ else if (!navigator.connection?.saveData) {
+   document.querySelector('[data-route=gallery]')?.addEventListener('pointerenter',warm,{once:true});
  }
  const icon='<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="10" stroke-dasharray="1 2.14"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3.8"/></svg>';
  function album(){
@@ -44,7 +49,7 @@
  function play(p,host){
   stop();if(!p?.live)return;
   const v=active=document.createElement('video');
-  v.playsInline=v.muted=true;v.className='motion89';v.src=p.live;
+  v.preload='metadata';v.playsInline=v.muted=true;v.className='motion89';v.src=p.live;
   v.onplaying=()=>v.classList.add('lit');
   v.onended=()=>{v.classList.remove('lit');setTimeout(()=>{if(active===v)stop()},260)};
   host.append(v);v.play().catch(()=>{if(active===v)stop()});

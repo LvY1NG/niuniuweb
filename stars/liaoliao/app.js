@@ -50,7 +50,7 @@
   const guidePanel = document.getElementById('guides');
   const guides = window.LiaoliaoGuides?.({ esc, toast });
   if (!guides) guidePanel.textContent = '小课堂未加载，请刷新页面重试。';
-  // 复用总站水友入口。小课堂服务暂不可用时，仍可登录和管理账号。
+  // 复用总站水友入口。
   const members = window.NNMemberUI;
   if (members) {
     members.init({ mount:'#memberNavSlot' });
@@ -102,6 +102,15 @@
   }
 
   document.addEventListener('portraitchange',()=>{if(state.data && state.route==='home')render()});
+  function prepareData(data) {
+    data.star = BangbangPages.correct(data.star);
+    // 主站保留两次投稿，只在分站列表和灯箱中合并这对重复表情。
+    const stickers = data.stickers || [];
+    const isSalute = item => item.title?.trim() === '二等兵了了报道';
+    if (stickers.some(item => Number(item.id) === 49 && isSalute(item))) {
+      data.stickers = stickers.filter(item => Number(item.id) !== 47 || !isSalute(item));
+    }
+  }
   async function load() {
     if (state.loading) return;
     state.loading = true;
@@ -112,7 +121,7 @@
       if (!response.ok) throw new Error(response.status);
       const data = await response.json();
       if (!data.star) throw new Error('缺少主播资料');
-      data.star = BangbangPages.correct(data.star);
+      prepareData(data);
       BangbangHome.today(data.star.live ?? null);
       if (data.star.live) BangbangPet.live(data.star.live.live_status === 'ON');
       if (!state.data || state.route === 'home') {
@@ -132,13 +141,13 @@
   modules.bindInteractions({
     root: view, slug: SLUG, getData: () => state.data, ui,
     rerender: () => {
-      if (state.data && state.data.star) state.data.star = BangbangPages.correct(state.data.star);
+      if (state.data && state.data.star) prepareData(state.data);
       render();
     },
     openLightbox: openWork,
     toast: message => { toast(message); BangbangWall.settle(); }
   });
-  // 小课堂单独取数。首页的异步加载和定时刷新都不应重置搜索或编辑器。
+  // 小课堂和游乐园独立于档案刷新。
   const gamePanel = document.getElementById('games');
   function syncPanels() {
     const inGuides = state.route === 'guides', inGames = state.route === 'games';

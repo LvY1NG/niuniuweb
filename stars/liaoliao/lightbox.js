@@ -10,7 +10,7 @@ window.BangbangLightbox = (() => {
   function show(from = 0) {
     const item = list[at], many = list.length > 1;
     window.showKeepsake?.(item);
-    img.src = save.href = item.image_url;
+    img.src = save.href = BangbangPages.safeLink(item.image_url);
     Folio89.show(item,body);
     img.alt = title.textContent = item.title || '写真';
     if (item.id) save.setAttribute('data-sm-dl', item.id); else save.removeAttribute('data-sm-dl');
@@ -19,7 +19,7 @@ window.BangbangLightbox = (() => {
     img.style.translate = '';
     if (from && (!reduced.matches||document.documentElement.hasAttribute('data-preview-motion'))) img.animate([{translate: `${from * 70}px 0`, opacity: 0}, {translate: '0 0', opacity: 1}], {duration: 320, easing: 'cubic-bezier(.2,.7,.2,1)'});
     // 前后两张先取好，翻的时候不用等
-    if (many) for (const d of [1, -1]) new Image().src = list[(at + d + list.length) % list.length].image_url;
+    if (many) for (const d of [1, -1]) new Image().src = BangbangPages.safeLink(list[(at + d + list.length) % list.length].image_url);
   }
   function step(d) {
     if (list.length < 2) return;

@@ -12,9 +12,10 @@ const dayCycle = (() => {
 
   if (new URLSearchParams(location.search).get('theme') === 'christmas') mode = 'christmas';
 
+  const festive = now => now.getMonth() === 11 && [24, 25].includes(now.getDate());
   function resolve(now) {
     if (mode !== 'auto') return mode;
-    if (now.getMonth() === 11 && [24, 25].includes(now.getDate())) return 'christmas';
+    if (festive(now)) return 'christmas';
     const hour = now.getHours();
     if (hour < 5 || hour >= 22) return 'night';
     if (hour < 11) return 'summer';
@@ -28,49 +29,31 @@ const dayCycle = (() => {
     root.dataset.theme = key;
   }
 
-  const widths = {summer:1152, sea:1440, sunset:1440, night:1151};
-  const sizes = '(max-width:860px) 100vw, 72vw';
-  function candidates(key) {
-    const path = '/stars/bangbang/assets/hero-' + key;
-    const small = path + '-640.webp 640w, ' + path + '-960.webp 960w';
-    return small + ', ' + path + '.webp ' + widths[key] + 'w';
-  }
-
-  // 四张大图只先下载当前景，其余等切换到或页面空闲时再取。
-  function loadPhoto(key, urgent) {
-    const img = document.querySelector('.portrait.' + key);
-    if (!img) return;
-    if (urgent) img.fetchPriority = 'high';
-    if (img.hasAttribute('src')) return;
-    if (!document.querySelector('.portrait[aria-hidden]')) {
-      // 首屏直接复用 head 预载的高清原图，不经过缩略图或渐进替换。
-      document.querySelectorAll('.portrait').forEach(item => item.setAttribute('aria-hidden', item !== img));
-      img.decoding = 'sync';
-      if (key !== 'christmas') img.addEventListener('error', () => {
-        img.src = img.dataset.full.replace('.webp', '-960.webp');
-      }, {once:true});
-    } else if (key !== 'christmas') {
-      img.sizes = sizes;
-      img.srcset = candidates(key);
-    }
-    img.src = img.dataset.full;
-  }
-
   const initial = resolve(new Date());
   apply(initial);
-  // 解析页面头部时就请求当前景的高清图。
+  // 手机照片最多一屏宽，960 的图已经够清楚；开了省流也用它。看大图仍是原图
+  const thrifty = navigator.connection?.saveData === true;
+  const lean = thrifty || matchMedia('(max-width:680px)').matches;
+  const large = name => '/stars/bangbang/assets/' + name + (lean ? '-960.webp' : name === 'hero-christmas' ? '.jpg' : '.webp');
+  // 首屏大照片
+  const covers = {summer: 'hero-summer', sea: 'photo-noon-1', sunset: 'hero-sunset', night: 'photo-night-1', christmas: 'hero-christmas'};
   if (/^(#\/?(home)?)?$/.test(location.hash)) {
-    if(initial!=='christmas' && !matchMedia('(prefers-reduced-motion: reduce)').matches){
-      document.documentElement.setAttribute('data-arriving','');
-      setTimeout(()=>document.documentElement.removeAttribute('data-arriving'),4500);
-    }
-    const photo = document.createElement('link');
-    photo.rel = 'preload';
-    photo.as = 'image';
-    photo.fetchPriority = 'high';
-    photo.href = '/stars/bangbang/assets/hero-' + initial + (initial === 'christmas' ? '.jpg' : '.webp');
-    document.head.append(photo);
+    if (!document.getElementById('overture').open) fetchCover(covers[initial], 'high');
+    // 从大厅进首页平时是清晨那张，圣诞两天是圣诞那张；等大厅自己的图下完再取
+    else if (!thrifty) addEventListener('load', () => fetchCover(covers[festive(new Date()) ? 'christmas' : 'summer'], 'low'), {once: true});
   }
+  function fetchCover(name, priority) {
+    const img = new Image();
+    img.fetchPriority = priority;
+    img.src = large(name);
+  }
+  // 大厅看过没有，只记在这台设备上
+  const hallKey = 'bangbang.hall';
+  const hall = {
+    get met() { try { return localStorage.getItem(hallKey) === '1'; } catch { return false; } },
+    meet() { try { localStorage.setItem(hallKey, '1'); } catch {} }
+  };
+  if (document.getElementById('overture').open) hall.meet();
   const dust = new Image();
   function warmChristmas() {
     if (!dust.src) dust.src = '/stars/bangbang/assets/christmas-dust.webp?v=12';
@@ -85,16 +68,15 @@ const dayCycle = (() => {
   // 小图是三列精灵表，每帧只有 160px，只用于缩略图和低像素密度的底栏。
   function petSource(who, mini = false) {
     const compact = mini || (matchMedia('(max-width:860px)').matches && devicePixelRatio <= 2);
-    return '/stars/bangbang/assets/pet-' + who + (compact ? '-480' : '') + '.webp';
+    return '/stars/bangbang/assets/pet-' + who + (compact ? '-480' : '') + (who === 'E' ? '.webp?v=2' : '.webp');
   }
   const firstPet = new Image();
-  firstPet.fetchPriority = 'high';
-  firstPet.src = petSource(chosen ? petState.mode : pets[initial], petState.mini === true);
+  firstPet.fetchPriority = matchMedia('(max-width:680px)').matches ? 'low' : 'high';
+  firstPet.src = petSource(chosen ? petState.mode : pets[initial], true);
   return {
-    dust, warmChristmas, pets, petKey, petState, firstPet, petSource,
-    resolve,
+    hall, thrifty, large, covers, dust, warmChristmas, pets, petKey, petState, firstPet, petSource,
+    resolve, festive,
     apply,
-    loadPhoto,
     get mode() { return mode; },
     select(value) {
       if (!modes.includes(value)) return;

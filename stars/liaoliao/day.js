@@ -1,5 +1,8 @@
 // 首页和内页共用同一份主题与封面配置。
 const dayCycle = (() => {
+  if (new URLSearchParams(location.search).get('motion') === 'full') {
+    document.documentElement.dataset.previewMotion = 'full';
+  }
   const storageKey = 'liaoliao.dayMode';
   const modes = ['auto', 'summer', 'sea', 'sunset', 'night', 'christmas'];
   // data-theme 供环境音、桌宠和天气使用；data-scene 驱动 scenes.css 里的颜色变量。
@@ -68,8 +71,8 @@ const dayCycle = (() => {
   const chosen = /^[A-H]$/.test(petState.mode||'');
   // 小图是三列精灵表，每帧只有 160px，只用于缩略图和低像素密度的底栏。
   function petSource(who, mini = false) {
-    if(who==='A')return '/stars/liaoliao/assets/snow83.png';
-    if(who==='G'||who==='H')return '/stars/liaoliao/assets/arrival.png';
+    if(who==='A')return '/stars/liaoliao/assets/snow83.webp';
+    if(who==='G'||who==='H')return '/stars/liaoliao/assets/arrival.webp';
     const compact = mini || (matchMedia('(max-width:860px)').matches && devicePixelRatio <= 2);
     return '/stars/liaoliao/assets/pet-' + who + (compact ? '-480' : '') + '.webp';
   }

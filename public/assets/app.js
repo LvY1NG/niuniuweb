@@ -14,7 +14,28 @@
     { key: 'search', label: '检索', en: 'SEARCH' },
     { key: 'attendance', label: '出勤作息', en: 'ATTENDANCE' }
   ];
-  var AUTO_REFRESH_MS = 15000;
+  var nextPollAt = 0;
+  var pollFailures = 0;
+  function pollInterval(range, from, to, now) {
+    var today = new Date(now + 8 * 3600000).toISOString().slice(0,10);
+    if (range === 'yesterday' || range === 'lastmonth' || (range === 'custom' && to < today)) return 0;
+    return range === 'today' || (range === 'custom' && from === today) ? 45000 : 180000;
+  }
+  function schedulePoll(error) {
+    var now = Date.now();
+    var delay = pollInterval(state.range, state.from, state.to, now);
+    pollFailures = error ? Math.min(4, pollFailures+1) : 0;
+    nextPollAt = now + Math.max(Math.min(600000, delay * Math.pow(2,pollFailures)),
+      error && error.retryMs || 0) + Math.random()*2500;
+  }
+  function pollIfDue() {
+    if (document.hidden || state.paused || state.loading || state.tab === 'search' ||
+        state.modal.open || state.chatModal.open || state.palette.open) return;
+    var now = Date.now();
+    if (now >= nextPollAt && pollInterval(state.range,state.from,state.to,now)) {
+      loadData({ force:true, reason:'auto' });
+    }
+  }
   var IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
 
   var state = {
@@ -175,7 +196,12 @@
   function verifiedDotHTML(verified) {
     return verified ? '<span class="verified-dot" title="已绑定虎牙认证" aria-label="已认证">✓</span>' : '';
   }
-  function avatarHTML(url, name, sizeCls, isAnon) {
+  function cosmeticClass(items,category){
+    var row=(Array.isArray(items)?items:[]).find(function(x){return x.category===category && (category==='frame'?/^frame-(golden-orbit|nebula|supernova|egg|bull|dual|egg-crown|bull-crown)$/:/^nick-(egg|bull|rose|dual|gold|aurora)$/).test(x.item_id)});
+    return row?' nnc-'+row.item_id:'';
+  }
+  function avatarHTML(url, name, sizeCls, isAnon, cosmetics) {
+    if(!isAnon)sizeCls+=cosmeticClass(cosmetics,'frame');
     if (isAnon) {
       return '<span class="av ' + sizeCls + ' is-fb is-anon" aria-hidden="true"><svg width="56%" height="56%" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.2-4 4.2-6 8-6s6.8 2 8 6"/></svg></span>';
     }
@@ -188,10 +214,11 @@
       : 'loading="lazy" decoding="async"';
     return '<span class="av ' + sizeCls + '"><span class="av-fb" aria-hidden="true">' + ch + '</span><img src="' + esc(safe) + '" alt="" referrerpolicy="no-referrer" ' + loadAttr + ' onload="if(this.previousSibling)this.previousSibling.style.visibility=\'hidden\'" onerror="this.parentNode.classList.add(\'is-fb\');this.remove()"></span>';
   }
-  function userCellHTML(uid, nick, avatar, roomScope, clickable, verified, isAnon) {
+  function userCellHTML(uid, nick, avatar, roomScope, clickable, verified, isAnon, cosmetics) {
     var label = nick || '神秘水友';
+    if(isAnon)cosmetics=[];
     var canClick = Boolean(uid) && clickable !== false;
-    var inner = avatarHTML(avatar, label, 'av-28', !!isAnon) + '<span class="u-nick" title="' + esc(label) + '">' + esc(label) + verifiedDotHTML(verified) + '</span>';
+    var inner = avatarHTML(avatar, label, 'av-28', !!isAnon, cosmetics) + '<span class="u-nick'+cosmeticClass(cosmetics,'nickname')+'" title="' + esc(label) + '">' + esc(label) + verifiedDotHTML(verified) + '</span>';
     if (!canClick) return '<div class="u-cell">' + inner + '</div>';
     var roomAttr = roomScope ? (' data-room="' + esc(roomScope) + '"') : '';
     return '<button type="button" class="u-btn" data-action="view-user" data-uid="' + esc(uid) + '" data-nick="' + esc(label) + '" data-avatar="' + esc(safeAvatar(avatar)) + '"' + roomAttr + ' aria-label="查看 ' + esc(label) + ' 的明细">' + inner + '</button>';
@@ -206,6 +233,57 @@
     dataCache = Object.create(null);
     dataCacheOrder = [];
   }
+  var SITE_NOTICE_DISMISS_KEY = 'nncm_site_notice_dismissed_v1';
+  function safeSiteNoticeUrl(raw) {
+    var s = String(raw || '').trim();
+    return /^(#|\/(?!\/)|https?:\/\/)/i.test(s) ? s : '';
+  }
+  function renderSiteNotice(notice) {
+    var el = document.getElementById('siteNoticeBar');
+    if (!el) return;
+    if (!notice || !notice.enabled || !notice.text) {
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    var ver = String(notice.updated_at || notice.text);
+    if (notice.dismissible !== false) {
+      try {
+        if (localStorage.getItem(SITE_NOTICE_DISMISS_KEY) === ver) {
+          el.hidden = true;
+          el.innerHTML = '';
+          return;
+        }
+      } catch (e) {}
+    }
+    var tone = notice.tone === 'warn' || notice.tone === 'alert' ? notice.tone : 'info';
+    var href = safeSiteNoticeUrl(notice.link);
+    var isExt = /^https?:\/\//i.test(href);
+    el.className = 'site-notice-bar is-' + tone;
+    el.innerHTML =
+      '<div class="wrap site-notice-in">' +
+        '<div class="site-notice-body">' +
+          '<span class="site-notice-tag">' + esc(notice.tag || '全站公告') + '</span>' +
+          '<span class="site-notice-text">' + esc(notice.text) + '</span>' +
+          (href ? ('<a class="site-notice-link" href="' + esc(href) + '"' + (isExt ? ' target="_blank" rel="noopener noreferrer"' : '') + '>' + esc(notice.link_text || '查看详情') + ' →</a>') : '') +
+        '</div>' +
+        (notice.dismissible !== false ? '<button type="button" class="site-notice-close" id="siteNoticeCloseBtn" aria-label="关闭公告" title="关闭公告">✕</button>' : '') +
+      '</div>';
+    el.hidden = false;
+    var btn = document.getElementById('siteNoticeCloseBtn');
+    if (btn) {
+      btn.onclick = function () {
+        el.hidden = true;
+        try { localStorage.setItem(SITE_NOTICE_DISMISS_KEY, ver); } catch (e) {}
+      };
+    }
+  }
+  function loadSiteNotice() {
+    fetch('api/cosmos/site-notice', { cache: 'no-store', headers: { Accept: 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && 'notice' in d) renderSiteNotice(d.notice); })
+      .catch(function () {});
+  }
   function syncAdminViewBanner() {
     var el = document.getElementById('adminViewBanner');
     if (!el) return;
@@ -217,16 +295,36 @@
       el.innerHTML = '';
     }
   }
+  function memberAuthSig(st) {
+    var m = st && st.member;
+    return [
+      st && st.logged_in ? 1 : 0,
+      st && st.is_super_admin ? 1 : 0,
+      st && st.is_admin ? 1 : 0,
+      (st && st.revenue_policy) || 'admin_only',
+      m ? (m.id || '') : '',
+      m ? (m.huya_uid || '') : '',
+      m ? (m.leaderboard_visibility || 'anonymous') : '',
+      m ? (m.profile_public ? 1 : 0) : 0
+    ].join('|');
+  }
   function handleMemberAuthChange(st) {
     if (!st || typeof st !== 'object') return;
-    state.memberAuth = {
+    var prevSig = memberAuthSig(state.memberAuth);
+    var nextAuth = {
       logged_in: !!st.logged_in,
       member: st.member || null,
       is_super_admin: !!st.is_super_admin,
       is_admin: !!st.is_admin,
       revenue_policy: st.revenue_policy || 'admin_only'
     };
+    var nextSig = memberAuthSig(nextAuth);
+    state.memberAuth = nextAuth;
     syncAdminViewBanner();
+    if (prevSig === nextSig) {
+      if (state.route && state.route.name === 'me') renderMeContent();
+      return;
+    }
     clearDataCache();
     state.data = null;
     state.dataKey = '';
@@ -398,6 +496,7 @@
     if (state.route.name !== 'overview' && state.route.name !== 'room') return;
     opts = opts || {};
     var key = dataKey();
+    if (opts.reason !== 'auto') pollFailures = 0;
     var seq = ++state.dataSeq;
     if (fetchAbort) { try { fetchAbort.abort(); } catch (e) {} }
     fetchAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -431,12 +530,15 @@
         if (!res.ok) {
           var e = new Error('HTTP ' + res.status);
           e.status = res.status;
+          e.retryMs = Number(res.headers.get('Retry-After')) * 1000 || 0;
+          if (res.status === 503) e.message = '统计服务繁忙，请稍后重试';
           throw e;
         }
         return res.json();
       })
       .then(function (payload) {
         if (seq !== state.dataSeq) return;
+        schedulePoll(null);
         state.loading = false;
         setProgress(false);
         if (key !== dataKey()) return;
@@ -452,6 +554,7 @@
       .catch(function (err) {
         if (err && err.name === 'AbortError') return;
         if (seq !== state.dataSeq) return;
+        schedulePoll(err);
         state.loading = false;
         setProgress(false);
         if (key !== dataKey()) return;
@@ -483,6 +586,7 @@
           var s0 = focused ? fq.selectionStart : 0, s1 = focused ? fq.selectionEnd : 0;
           if (hadPop) closePopover(false);
           host.innerHTML = filterRailHTML('overview');
+          syncCompactFilters();
           if (hadPop) openPopover();
           if (focused) { var nf = document.getElementById('filterQ'); if (nf) { nf.focus(); try { nf.setSelectionRange(s0, s1); } catch (e) {} } }
         }
@@ -645,6 +749,30 @@
     el.hidden = false;
     el.innerHTML = filterSummaryInnerHTML();
   }
+  // 窄屏选择器与桌面按钮共享选项、选中状态和事件入口。
+  function syncCompactFilters() {
+    $$('.rail-overview .fsec-grp,.rail-overview .fsec-cat,.rail-overview .fsec-status').forEach(function (section) {
+      var group = section.querySelector('.seg');
+      var label = group.getAttribute('aria-label');
+      var select = section.querySelector('select');
+      if (!select) {
+        select = document.createElement('select');
+        select.className = 'hl-select compact-filter';
+        select.setAttribute('aria-label', label);
+        $$('button', group).forEach(function (button) {
+          var name = button.dataset.val === 'all' ? '全部' + label.replace('开播状态', '状态') : button.textContent;
+          select.add(new Option(name, button.dataset.val));
+        });
+        select.addEventListener('change', function () {
+          group.querySelectorAll('button')[select.selectedIndex].click();
+        });
+        section.appendChild(select);
+      }
+      var active = group.querySelector('[aria-pressed="true"]');
+      select.value = active ? active.dataset.val : 'all';
+    });
+  }
+
   function syncFilterRail() {
     var seg = document.querySelector('.fsec-time .seg');
     if (seg) {
@@ -676,6 +804,7 @@
     if (fq && fq.value !== state.q) fq.value = state.q;
     var fc = document.querySelector('.fclear');
     if (fc) fc.hidden = !state.q;
+    syncCompactFilters();
     updateRailSummary();
   }
   function setRange(key) {
@@ -775,7 +904,7 @@
   }
   function filterRailHTML(scope) {
     var isOverview = scope === 'overview';
-    var h = '<section class="rail" aria-label="筛选">';
+    var h = '<section class="rail' + (isOverview ? ' rail-overview' : '') + '" aria-label="筛选">';
     h += '<div class="rail-in">';
     h += '<div class="rail-lead"><span class="rail-lead-en mono"><i class="rail-sq" aria-hidden="true"></i>FILTER</span><span class="rail-lead-zh">筛选</span></div>';
     // time
@@ -1010,6 +1139,7 @@
         footerHTML();
     }
     syncTopNav();
+    if (state.route.name === 'overview') syncCompactFilters();
     if (state.startedAt || (state.data && state.data.collection_started_at)) {
       var cs = document.getElementById('collectStart');
       if (cs) cs.textContent = fmtDTShort(state.startedAt || state.data.collection_started_at);
@@ -1083,7 +1213,7 @@
       for (var i = 0; i < 3; i++) tiles += '<div class="card sk sk-tile"><span class="sk sk-line" style="width:38%"></span><span class="sk sk-num sk-num-sm"></span><span class="sk sk-line" style="width:60%"></span><span class="sk sk-line" style="width:44%"></span></div>';
       var rows = '';
       for (var j = 0; j < 5; j++) rows += '<div class="sk-row"><span class="sk sk-dot"></span><span class="sk sk-line" style="flex:1;max-width:46%"></span><span class="sk sk-line" style="width:76px"></span></div>';
-      return '<div class="bento" aria-hidden="true">' +
+      return '<div class="bento is-loading" aria-hidden="true">' +
         '<div class="card sk sk-hero"><span class="sk sk-line" style="width:30%"></span><span class="sk sk-num"></span><span class="sk sk-line" style="width:44%"></span><span class="sk sk-line" style="width:66%"></span><span class="sk sk-strip"></span></div>' +
         '<div class="card sk sk-side"><span class="sk sk-line" style="width:42%"></span><span class="sk sk-line" style="width:100%;height:34px"></span><span class="sk sk-line" style="width:100%;height:34px"></span><span class="sk sk-line" style="width:100%;height:34px"></span></div>' +
         tiles + '</div>' +
@@ -1105,9 +1235,10 @@
      ============================================================ */
   function overviewMainHTML(d) {
     var f = buildFilteredView(d);
-    return '<div class="bento">' + heroHTML(d, f) + statusCardHTML(d, f) + statsHTML(d, f) + '</div>' +
-      duelCardHTML(d) +
-      rankingSectionHTML(d, f);
+    return '<div class="bento' + (f.revenueHidden ? ' is-heat' : '') + '">' + heroHTML(d, f) + statsHTML(d, f) + statusCardHTML(d, f) + '</div>' +
+      '<div class="overview-body">' + rankingSectionHTML(d, f) +
+        '<aside class="overview-insights">' + shareChartHTML(f) + duelCardHTML(d) + '</aside>' +
+      '</div>';
   }
   function roleBadgeHTML(r) {
     if (!r || !r.role) return '';
@@ -1159,13 +1290,13 @@
     var staffSub = revHidden ? ('热度占比 ' + pStaff.toFixed(1) + '% · 直播中 ' + staff.live + '/' + staff.n) : ('弹幕 ' + fmtInt(staff.chats) + ' · 直播中 ' + staff.live + '/' + staff.n);
     return '<section class="card duel-card" aria-label="老板与员工实时' + (revHidden ? '热度' : '贡献') + '对决">' +
       '<div class="duel-top">' +
-        '<div class="eyebrow"><span class="eyebrow-idx">[PK]</span><span class="eyebrow-zh">' + (revHidden ? '今天谁在扛热度？' : '今天谁在养公司？') + '</span><span class="eyebrow-en">BOSS VS STAFF</span></div>' +
+        '<div class="eyebrow"><span class="eyebrow-idx">[PK]</span><span class="eyebrow-zh">' + (revHidden ? '今天谁在扛热度？' : '今天谁在养公司？') + '</span><span class="eyebrow-en">BOSS VS STAFF</span></div><span class="duel-scope">全站 · 老板与员工</span>' +
         '<span class="duel-quote">' + esc(quote) + '</span>' +
       '</div>' +
       '<div class="duel-bar" aria-hidden="true">' +
-        (pBehind > 0 ? '<span class="duel-seg is-behind" style="width:' + Math.max(2, pBehind).toFixed(1) + '%"></span>' : '') +
-        (pBoss > 0 ? '<span class="duel-seg is-boss" style="width:' + Math.max(2, pBoss).toFixed(1) + '%"></span>' : '') +
-        (pStaff > 0 ? '<span class="duel-seg is-staff" style="width:' + Math.max(2, pStaff).toFixed(1) + '%"></span>' : '') +
+        (pBehind > 0 ? '<span class="duel-seg is-behind" style="width:' + pBehind.toFixed(1) + '%"></span>' : '') +
+        (pBoss > 0 ? '<span class="duel-seg is-boss" style="width:' + pBoss.toFixed(1) + '%"></span>' : '') +
+        (pStaff > 0 ? '<span class="duel-seg is-staff" style="width:' + pStaff.toFixed(1) + '%"></span>' : '') +
       '</div>' +
       '<div class="duel-cols">' +
         '<div class="duel-item"><div class="duel-head"><span><i class="duel-dot is-behind"></i>黑心大老板 · ' + esc(behind.nick) + '</span><span class="mono">' + pBehind.toFixed(1) + '%</span></div><div class="duel-val">' + behindVal + '</div><div class="duel-sub">' + behindSub + '</div></div>' +
@@ -1255,13 +1386,13 @@
       }).join('');
       return '<tr>' +
         '<td class="c-idx"><span class="t-idx' + rankCls + '">' + pad2(i + 1) + '</span></td>' +
-        '<td>' + userCellHTML(u.uid, u.nick, u.avatar, '') + (rChips ? '<div class="uf-rooms">' + rChips + '</div>' : '') + '</td>' +
+        '<td>' + userCellHTML(u.uid, u.nick, u.avatar, '',u.clickable,u.verified,u.anonymous,u.cosmetics) + (rChips ? '<div class="uf-rooms">' + rChips + '</div>' : '') + '</td>' +
         '<td class="ta-r">' + amt + '</td>' +
         '<td class="ta-r"><span class="cnt">' + fmtInt(u.count) + ' 次</span></td>' +
         '<td class="ta-r c-act"><button type="button" class="btn-xs" data-action="view-user" data-uid="' + esc(u.uid) + '" data-nick="' + esc(u.nick || '') + '" data-avatar="' + esc(safeAvatar(u.avatar)) + '" data-room="">查看</button></td>' +
       '</tr>';
     }).join('');
-    return '<div class="table-scroll"><table class="tbl tbl-rank">' +
+    return '<div class="table-scroll"><table class="tbl tbl-rank tbl-universe">' +
       '<colgroup><col class="cw-idx"><col><col class="cw-amt"><col class="cw-cnt"><col class="cw-act"></colgroup>' +
       '<thead><tr><th class="c-idx">#</th><th>大哥 / 投喂主播</th><th class="ta-r">总金额</th><th class="ta-r">次数</th><th class="ta-r c-act">操作</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table></div>';
@@ -1305,36 +1436,7 @@
       if (num(d.collection_started_at) && num(d.range.to) <= num(d.collection_started_at)) note = '采集开始于 ' + fmtDTShort(d.collection_started_at) + '，该区间早于采集起始时间';
       else note = '主播暂未开播，开播后数据会实时进来';
     }
-    var rooms = f.rooms;
-    var maxMetric = 0;
-    rooms.forEach(function (r) { maxMetric = Math.max(maxMetric, revHidden ? num(r.chats) : num(r.revenue)); });
-    var strip = '';
-    var totalMetric = revHidden ? num(t.chats) : num(t.revenue);
-    if (rooms.length && totalMetric > 0 && maxMetric > 0) {
-      rooms.forEach(function (r, i) {
-        var val = revHidden ? num(r.chats) : num(r.revenue);
-        var share = revHidden
-          ? (r.share_pct != null ? Math.max(0, num(r.share_pct) / 100) : (totalMetric > 0 ? val / totalMetric : 0))
-          : (totalMetric > 0 ? val / totalMetric : 0);
-        var pct = pctText(share);
-        var tip = revHidden
-          ? ((r.nick || r.room_id) + ' · 弹幕 ' + fmtInt(val) + ' 条 · 占 ' + pct)
-          : ((r.nick || r.room_id) + ' · ¥' + money(val) + ' · 占 ' + pct);
-        var h = val > 0 ? Math.max(6, Math.round(val / maxMetric * 100)) : 0;
-        strip += '<a class="ts-cell' + (i === 0 && val > 0 ? ' is-top' : '') + '" href="#/room/' + encodeURIComponent(r.room_id) + '" data-tip="' + esc(tip) + '" aria-label="' + esc(tip) + '"><span class="ts-fill" style="height:' + h + '%"></span></a>';
-      });
-    } else {
-      for (var k = 0; k < 10; k++) strip += '<span class="ts-cell is-empty" aria-hidden="true"></span>';
-    }
-    var topRoom = rooms.length && (revHidden ? num(rooms[0].chats) > 0 : num(rooms[0].revenue) > 0) ? rooms[0] : null;
-    var defaultTip = topRoom
-      ? (revHidden
-          ? ('TOP 1 · ' + topRoom.nick + ' · 弹幕 ' + fmtInt(topRoom.chats) + ' 条 · 占 ' + pctText(topRoom.share_pct != null ? num(topRoom.share_pct) / 100 : (t.chats > 0 ? num(topRoom.chats) / t.chats : 0)))
-          : ('TOP 1 · ' + topRoom.nick + ' · ¥' + money(topRoom.revenue) + ' · 占 ' + pctText(num(topRoom.revenue) / t.revenue)))
-      : (revHidden ? '— 暂无弹幕' : '— 暂无流水');
-    var telSub = revHidden
-      ? (filtered ? ('筛选后 ' + n + ' 位 · 按弹幕热度降序') : (totalRooms + ' 位 · 按弹幕热度降序'))
-      : (filtered ? ('筛选后 ' + n + ' 位 · 按流水降序') : (totalRooms + ' 位 · 按流水降序'));
+
     var srcSub = '';
     if (!revHidden && (t.revenue_source === 'exp' || t.revenue_source === 'hybrid') && t.gift_revenue != null) {
       var srcTag = t.revenue_source === 'exp' ? '虎牙官方经验口径' : '经验+历史实采拼接';
@@ -1353,12 +1455,53 @@
       srcSub +
       '<div class="hero-meta">' + meta + '</div>' +
       (note ? '<div class="hero-note">' + esc(note) + '</div>' : '') +
-      '<div class="telemetry">' +
-        '<div class="tel-head"><span class="tel-k mono">' + (revHidden ? 'HEAT SHARE · 主播弹幕热度占比' : 'ROOM SHARE · 主播流水占比') + '</span><span class="tel-sub mono">' + esc(telSub) + '</span></div>' +
+      '</article>';
+  }
+  function shareChartHTML(f) {
+    var totalRooms = f.totalRooms, n = f.rooms.length, filtered = f.filtered;
+    var t = f.totals, revHidden = f.revenueHidden;
+    var rooms = f.rooms;
+    var strip = '';
+    var totalMetric = revHidden ? num(t.chats) : num(t.revenue);
+    // 接口下发的占比以全站为分母，本地回退计算则沿用筛选后的合计。
+    function shareLabel(room) {
+      if (revHidden && room.share_pct != null) return '占全站弹幕 ';
+      return filtered ? '占筛选结果 ' : (revHidden ? '占全站弹幕 ' : '占全站流水 ');
+    }
+    if (rooms.length && totalMetric > 0) {
+      rooms.forEach(function (r, i) {
+        var val = revHidden ? num(r.chats) : num(r.revenue);
+        var share = revHidden
+          ? (r.share_pct != null ? Math.max(0, num(r.share_pct) / 100) : (totalMetric > 0 ? val / totalMetric : 0))
+          : (totalMetric > 0 ? val / totalMetric : 0);
+        var pct = pctText(share);
+        var tip = revHidden
+          ? ((r.nick || r.room_id) + ' · 弹幕 ' + fmtInt(val) + ' 条 · ' + shareLabel(r) + pct)
+          : ((r.nick || r.room_id) + ' · ¥' + money(val) + ' · ' + shareLabel(r) + pct);
+        var width = Math.min(100, share * 100);
+        strip += '<a class="ts-cell' + (i === 0 && val > 0 ? ' is-top' : '') + '" href="#/room/' + encodeURIComponent(r.room_id) + '" data-tip="' + esc(tip) + '" aria-label="' + esc(tip) + '">' +
+          '<span class="ts-name">' + esc(r.nick || r.room_id) + '</span>' +
+          '<span class="ts-track"><span class="ts-fill" style="width:' + width + '%"></span></span>' +
+          '<span class="ts-share">' + esc(pct) + '</span></a>';
+      });
+    } else {
+      strip = '<span class="um-empty">暂无可比较的数据</span>';
+    }
+    var topRoom = rooms.length && (revHidden ? num(rooms[0].chats) > 0 : num(rooms[0].revenue) > 0) ? rooms[0] : null;
+    var defaultTip = topRoom
+      ? (revHidden
+          ? ('TOP 1 · ' + topRoom.nick + ' · 弹幕 ' + fmtInt(topRoom.chats) + ' 条 · ' + shareLabel(topRoom) + pctText(topRoom.share_pct != null ? num(topRoom.share_pct) / 100 : (t.chats > 0 ? num(topRoom.chats) / t.chats : 0)))
+          : ('TOP 1 · ' + topRoom.nick + ' · ¥' + money(topRoom.revenue) + ' · ' + shareLabel(topRoom) + pctText(num(topRoom.revenue) / t.revenue)))
+      : (revHidden ? '— 暂无弹幕' : '— 暂无流水');
+    var telSub = revHidden
+      ? (filtered ? ('筛选后 ' + n + ' 位 · 按弹幕热度降序') : (totalRooms + ' 位 · 按弹幕热度降序'))
+      : (filtered ? ('筛选后 ' + n + ' 位 · 按流水降序') : (totalRooms + ' 位 · 按流水降序'));
+
+    return '<section class="card telemetry">' +
+        '<div class="tel-head"><h2 class="tel-k">' + (revHidden ? 'HEAT SHARE · 主播弹幕热度占比' : 'ROOM SHARE · 主播流水占比') + '</h2><span class="tel-sub mono">' + esc(telSub) + '</span></div>' +
         '<div class="tel-strip" role="group" aria-label="主播占比，点击进入主播详情">' + strip + '</div>' +
         '<div class="tel-readout mono" id="telReadout" data-default="' + esc(defaultTip) + '">' + esc(defaultTip) + '</div>' +
-      '</div>' +
-    '</article>';
+      '</section>';
   }
   function statusCardHTML(d, f) {
     var on = 0, replay = 0, off = 0;
@@ -1473,7 +1616,7 @@
     var modeDefs = [['rank', '排行'], ['group', '阵营分组']];
     if (allowGiftersTab) modeDefs.push(['gifters', '全宇宙大哥榜']);
     var modeBtns = modeDefs.map(function (m) {
-      return '<button type="button" class="rk-mode' + (mode === m[0] ? ' is-on' : '') + '" data-action="set-ov-tab" data-mode="' + m[0] + '">' + m[1] + '</button>';
+      return '<button type="button" aria-pressed="' + (mode === m[0]) + '" class="rk-mode' + (mode === m[0] ? ' is-on' : '') + '" data-action="set-ov-tab" data-mode="' + m[0] + '">' + m[1] + '</button>';
     }).join('');
     return '<section class="section" aria-labelledby="rkTitle">' +
       '<div class="sec-head">' +
@@ -1600,7 +1743,7 @@
         if (!peakChatBucket || ch > num(peakChatBucket.chats)) peakChatBucket = b;
         var hr = (!revHidden && maxRev > 0 && rev > 0) ? Math.max(3, rev / maxRev * 100) : 0;
         var hc = (maxChat > 0 && ch > 0) ? Math.max(3, ch / maxChat * 100) : 0;
-        buckets += '<div class="bucket" data-i="' + i + '">' +
+        buckets += '<div class="bucket" tabindex="' + (i ? -1 : 0) + '" aria-label="' + esc(fb(b) + ' · 弹幕 ' + fmtInt(ch) + ' 条' + (revHidden ? '' : ' · 流水 ¥' + money(rev))) + '" data-i="' + i + '">' +
           (revHidden ? '' : ('<span class="bar bar-rev" style="height:' + hr.toFixed(1) + '%"></span>')) +
           '<span class="bar bar-chat" style="height:' + hc.toFixed(1) + '%"></span></div>';
         if (i % step === 0) {
@@ -1615,11 +1758,11 @@
       var aria = revHidden
         ? ('分时趋势：' + (d.range ? d.range.label : '') + '，' + (isHour ? '按小时共 ' : '按天共 ') + n + ' 个时段。弹幕峰值 ' + fmtInt(maxChat) + ' 条（' + fb(peakChatBucket) + '）。')
         : ('分时趋势：' + (d.range ? d.range.label : '') + '，' + (isHour ? '按小时共 ' : '按天共 ') + n + ' 个时段。流水峰值 ¥' + money(maxRev) + '（' + fb(peakRevBucket) + '），弹幕峰值 ' + fmtInt(maxChat) + ' 条（' + fb(peakChatBucket) + '）。');
-      body = '<div class="chart" data-chart role="img" aria-label="' + esc(aria) + '">' +
+      body = '<div class="chart" data-chart role="group" aria-label="' + esc(aria) + '">' +
         '<div class="chart-plot">' +
           '<div class="chart-grid" aria-hidden="true"><i></i><i></i><i></i><i></i></div>' +
           '<div class="chart-buckets' + (dense ? ' is-dense' : '') + '">' + buckets + '</div>' +
-          '<div class="chart-tip" hidden></div>' +
+          '<div class="chart-tip" role="tooltip" hidden></div>' +
         '</div>' +
         '<div class="chart-x" aria-hidden="true">' + labels + '</div>' +
       '</div>';
@@ -1678,10 +1821,9 @@
     if (state.roomSearch.rangeOverride) return 'range=' + encodeURIComponent(state.roomSearch.rangeOverride);
     return currentRangeQuery();
   }
-  function roomSearchHTML(d) {
+  function roomSearchBodyHTML(d) {
     var S = state.roomSearch;
     var roomId = (d && d.room && d.room.room_id) || state.route.id || '';
-    var ph = S.mode === 'chats' ? '输入弹幕关键词（支持中文全文检索）…' : '输入水友昵称或 UID 搜本房用户…';
     var q = S.q || '';
     var body = '';
     var revHidden = !!(d && d.revenue_hidden);
@@ -1702,7 +1844,7 @@
         var rows = S.items.map(function (c) {
           return '<tr>' +
             '<td><span class="t-time">' + esc(fmtMDHM(c.ts)) + '</span></td>' +
-            '<td>' + userCellHTML(c.uid, c.nick, c.avatar, roomId, c.clickable, c.verified, c.anonymous) + '</td>' +
+            '<td>' + userCellHTML(c.uid, c.nick, c.avatar, roomId, c.clickable, c.verified, c.anonymous, c.cosmetics) + '</td>' +
             '<td><span class="chat-content">' + highlightHTML(c.content || '', q.trim()) + '</span></td>' +
           '</tr>';
         }).join('');
@@ -1733,7 +1875,7 @@
             : '';
           return '<tr>' +
             '<td class="c-idx"><span class="t-idx">' + pad2(i + 1) + '</span></td>' +
-            '<td>' + userCellHTML(u.uid, u.nick, u.avatar, roomId, u.clickable, u.verified, u.anonymous) + '</td>' +
+            '<td>' + userCellHTML(u.uid, u.nick, u.avatar, roomId, u.clickable, u.verified, u.anonymous, u.cosmetics) + '</td>' +
             (revHidden ? ('<td class="ta-r"><span class="cnt">' + fmtInt(u.gift_count || 0) + ' 次</span></td>') : ('<td class="ta-r">' + amt + '</td>')) +
             '<td class="ta-r"><span class="cnt">' + fmtInt(u.chat_count) + ' 条</span></td>' +
             '<td class="ta-r c-act">' + actCell + '</td>' +
@@ -1746,6 +1888,12 @@
             '<tbody>' + urows + '</tbody></table></div>';
       }
     }
+    return body;
+  }
+  function roomSearchHTML(d) {
+    var S = state.roomSearch;
+    var ph = S.mode === 'chats' ? '输入弹幕关键词（支持中文全文检索）…' : '输入水友昵称或 UID 搜本房用户…';
+    var q = S.q || '';
     return '<div class="rs-wrap">' +
       '<div class="rs-bar">' +
         '<div class="rs-modes" role="group" aria-label="检索类型">' +
@@ -1754,24 +1902,31 @@
         '</div>' +
         '<div class="rs-inp-box">' + IC.search +
           '<input id="roomSearchQ" class="rs-inp" type="text" placeholder="' + esc(ph) + '" value="' + esc(q) + '" autocomplete="off" spellcheck="false">' +
-          (q ? '<button type="button" class="rs-clear" data-action="rs-clear" aria-label="清空">' + IC_SM.x + '</button>' : '') +
+          '<button type="button" class="rs-clear" data-action="rs-clear" aria-label="清空"' + (q ? '' : ' hidden') + '>' + IC_SM.x + '</button>' +
         '</div>' +
       '</div>' +
-      '<div id="roomSearchBody">' + body + '</div>' +
+      '<div id="roomSearchBody">' + roomSearchBodyHTML(d) + '</div>' +
     '</div>';
   }
   function renderRoomSearchBody() {
     var el = document.getElementById('roomSearchBody');
     if (!el || state.tab !== 'search') return;
-    var wrap = document.getElementById('rankPanel');
-    if (!wrap) return;
+    // 仅更新结果容器与控件状态，绝不替换 <input id="roomSearchQ">，避免打断中文输入法组合态
+    el.innerHTML = roomSearchBodyHTML(state.data);
+    var S = state.roomSearch;
+    var ph = S.mode === 'chats' ? '输入弹幕关键词（支持中文全文检索）…' : '输入水友昵称或 UID 搜本房用户…';
     var inp = document.getElementById('roomSearchQ');
-    var hadFocus = inp && document.activeElement === inp;
-    var s0 = hadFocus ? inp.selectionStart : null, s1 = hadFocus ? inp.selectionEnd : null;
-    wrap.innerHTML = roomSearchHTML(state.data);
-    if (hadFocus) {
-      var ni = document.getElementById('roomSearchQ');
-      if (ni) { ni.focus({ preventScroll: true }); try { ni.setSelectionRange(s0, s1); } catch (e) {} }
+    if (inp) {
+      if (inp.placeholder !== ph) inp.placeholder = ph;
+      if (!imeComposing && document.activeElement !== inp && inp.value !== (S.q || '')) {
+        inp.value = S.q || '';
+      }
+    }
+    var clr = document.querySelector('#rankPanel [data-action="rs-clear"]');
+    if (clr) clr.hidden = !(S.q || '');
+    var modes = document.querySelectorAll('#rankPanel [data-action="rs-mode"]');
+    for (var i = 0; i < modes.length; i++) {
+      modes[i].classList.toggle('is-on', modes[i].dataset.mode === S.mode);
     }
   }
   function runRoomSearch(append) {
@@ -1847,7 +2002,7 @@
         var amt = num(u.amount) > 0 ? '<span class="amt mono">¥' + money(u.amount) + '</span>' : '<span class="free">免费</span>';
         return '<tr>' +
           '<td class="c-idx"><span class="t-idx' + rankCls + '">' + pad2(i + 1) + '</span></td>' +
-          '<td>' + userCellHTML(u.uid, u.nick, u.avatar, curRoom, u.clickable, u.verified, u.anonymous) + '</td>' +
+          '<td>' + userCellHTML(u.uid, u.nick, u.avatar, curRoom, u.clickable, u.verified, u.anonymous, u.cosmetics) + '</td>' +
           (revHidden ? '' : ('<td class="ta-r">' + amt + '</td>')) +
           '<td class="ta-r"><span class="cnt">' + fmtInt(u.count) + ' 次</span></td>' +
           '<td class="ta-r c-act">' + actCell + '</td>' +
@@ -1869,7 +2024,7 @@
           : '<span class="muted-sm">—</span>';
         return '<tr>' +
           '<td class="c-idx"><span class="t-idx' + rankCls + '">' + pad2(i + 1) + '</span></td>' +
-          '<td>' + userCellHTML(u.uid, u.nick, u.avatar, curRoom, u.clickable, u.verified, u.anonymous) + '</td>' +
+          '<td>' + userCellHTML(u.uid, u.nick, u.avatar, curRoom, u.clickable, u.verified, u.anonymous, u.cosmetics) + '</td>' +
           '<td class="ta-r"><span class="cnt">' + fmtInt(u.count) + ' 条</span></td>' +
           '<td class="ta-r c-act">' + actCell2 + '</td>' +
         '</tr>';
@@ -1893,7 +2048,7 @@
           : '<span class="free">免费</span>';
         return '<tr>' +
           '<td><span class="t-time">' + esc(tTxt) + '</span></td>' +
-          '<td>' + userCellHTML(gft.uid, gft.nick, gft.avatar, curRoom, gft.clickable, gft.verified, gft.anonymous) + '</td>' +
+          '<td>' + userCellHTML(gft.uid, gft.nick, gft.avatar, curRoom, gft.clickable, gft.verified, gft.anonymous, gft.cosmetics) + '</td>' +
           '<td><span class="gift-cell" title="' + esc((gft.item_name || '礼物') + ' ×' + fmtInt(gft.count)) + '">' + esc(gft.item_name || '礼物') + '<span class="x">×' + fmtInt(gft.count) + '</span>' + kindTag + '</span></td>' +
           (revHidden ? '' : ('<td class="ta-r">' + amt + '</td>')) +
         '</tr>';
@@ -1909,7 +2064,7 @@
       var tTxt = single ? fmtClock(c.ts) : fmtMDHM(c.ts);
       return '<tr>' +
         '<td><span class="t-time">' + esc(tTxt) + '</span></td>' +
-        '<td>' + userCellHTML(c.uid, c.nick, c.avatar, curRoom, c.clickable, c.verified, c.anonymous) + '</td>' +
+        '<td>' + userCellHTML(c.uid, c.nick, c.avatar, curRoom, c.clickable, c.verified, c.anonymous, c.cosmetics) + '</td>' +
         '<td><span class="chat-content">' + esc(c.content || '') + '</span></td>' +
       '</tr>';
     }).join('');
@@ -2606,7 +2761,7 @@
     var cells = (rm.daily || []).map(function (d) {
       var cls = attLevelCls(d.seconds);
       var tip = d.day + ' · ' + (d.seconds > 0 ? (d.hours.toFixed(2) + ' 小时（' + fmtDur(d.seconds) + '）') : '未开播');
-      return '<div class="att-cell ' + cls + '" title="' + esc(tip) + '">' + esc(d.day.slice(8)) + '</div>';
+      return '<div class="att-cell ' + cls + '"' + pointAttrs(tip, d === rm.daily[0]) + '>' + esc(d.day.slice(8)) + '</div>';
     }).join('');
     var hm = rm.hourly_minutes || [];
     var maxM = 0;
@@ -2615,7 +2770,7 @@
     for (var h = 0; h < 24; h++) {
       var m = num(hm[h]);
       var pct = maxM > 0 && m > 0 ? Math.max(8, Math.round((m / maxM) * 100)) : 0;
-      bars24 += '<div class="att-24-col" title="' + pad2(h) + ':00–' + pad2((h + 1) % 24) + ':00 · 累计 ' + fmtInt(m) + ' 分钟">' +
+      bars24 += '<div class="att-24-col"' + pointAttrs(pad2(h) + ':00–' + pad2((h + 1) % 24) + ':00 · 累计 ' + fmtInt(m) + ' 分钟', !h) + '>' +
         '<span class="att-24-bar' + (m <= 0 ? ' is-zero' : (rm.peak_hour === h ? ' is-peak' : '')) + '" style="height:' + (m <= 0 ? 3 : pct) + '%"></span>' +
         '<span class="att-24-hr">' + (h % 3 === 0 ? pad2(h) : '') + '</span>' +
       '</div>';
@@ -2678,21 +2833,21 @@
     var AR = state.arena;
     var AT = AR.att;
     var key = String(AR.days);
-    if (!force && AT.key === key && (AT.data || AT.loading)) { renderArenaContent(); return; }
+    if (!force && AT.key === key && (AT.data || AT.loading)) { renderArenaContent(true); return; }
     var seq = ++AT.seq;
     AT.key = key; AT.loading = true; AT.error = '';
-    renderArenaContent();
+    renderArenaContent(true);
     fetch('api/attendance?days=' + encodeURIComponent(AR.days), { cache: 'no-store', headers: { Accept: 'application/json' } })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (data) {
         if (seq !== AT.seq) return;
         AT.loading = false; AT.error = ''; AT.data = data;
-        if (state.route.name === 'arena') renderArenaContent();
+        if (state.route.name === 'arena') renderArenaContent(true);
       })
       .catch(function (err) {
         if (seq !== AT.seq) return;
         AT.loading = false; AT.error = (err && err.message) ? err.message : '网络错误';
-        if (state.route.name === 'arena') renderArenaContent();
+        if (state.route.name === 'arena') renderArenaContent(true);
       });
   }
   function pkDualSvgHTML(trend, metric, nameA, nameB, rangeKey) {
@@ -2703,7 +2858,7 @@
     var maxV = 0;
     trend.forEach(function (pt) { maxV = Math.max(maxV, num(pt[ka]), num(pt[kb])); });
     if (maxV <= 0) return '<div class="um-empty">当前周期两位主播均暂无' + (metric === 'chats' ? '弹幕' : '流水') + '趋势</div>';
-    var W = 680, H = 160, padL = 22, padR = 22, padT = 14, padB = 26;
+    var W = 680, H = 160, padL = 28, padR = 28, padT = 14, padB = 26;
     var pw = W - padL - padR, ph = H - padT - padB;
     var n = trend.length;
     var xOf = function (i) { return padL + (n === 1 ? pw / 2 : (i / (n - 1)) * pw); };
@@ -2715,19 +2870,28 @@
       var gy = (padT + (ph * g) / 3).toFixed(1);
       grid += '<line x1="' + padL + '" y1="' + gy + '" x2="' + (W - padR) + '" y2="' + gy + '" stroke="#E4E4E7" stroke-dasharray="3 3" stroke-width="1"/>';
     }
-    var xLabs = '';
+    // 坐标轴单独排版，避免 SVG 在窄屏缩放时压扁时间文字。
     var step = Math.max(1, Math.ceil(n / 6));
-    for (var i = 0; i < n; i += step) {
-      var d = new Date(num(trend[i].t));
-      var txt = isHour ? (pad2(d.getHours()) + ':00') : (pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()));
-      xLabs += '<text x="' + xOf(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" fill="#71717A" font-size="10" font-family="monospace">' + txt + '</text>';
-    }
-    return '<svg class="pk-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="' + esc(nameA + ' 与 ' + nameB + ' 分时趋势对比') + '">' +
+    var points = trend.map(function (pt, i) {
+      var d = new Date(num(pt.t));
+      var time = isHour ? (pad2(d.getHours()) + ':00') : (pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()));
+      var a = metric === 'chats' ? fmtInt(pt[ka]) + ' 条' : '¥' + money(pt[ka]);
+      var b = metric === 'chats' ? fmtInt(pt[kb]) + ' 条' : '¥' + money(pt[kb]);
+      var tip = time + ' · ' + nameA + ' ' + a + ' · ' + nameB + ' ' + b;
+      // 按相邻采样点的中点划分热区，首尾延伸到图内边缘。
+      var left = i ? (xOf(i - 1) + xOf(i)) / 2 : 0;
+      var right = i < n - 1 ? (xOf(i + 1) + xOf(i)) / 2 : W;
+      var labelAt = (xOf(i) - left) / (right - left) * 100;
+      return '<span class="pk-point" style="left:' + (left / W * 100).toFixed(3) + '%;right:' + ((W - right) / W * 100).toFixed(3) + '%"' + pointAttrs(tip, !i) + '>' +
+        (i % step === 0 ? '<span class="pk-time" style="left:' + labelAt.toFixed(3) + '%">' + esc(time) + '</span>' : '') + '</span>';
+    }).join('');
+    return '<div class="pk-plot"><svg class="pk-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="' + esc(nameA + ' 与 ' + nameB + ' 分时趋势对比') + '">' +
       grid +
-      '<polyline fill="none" stroke="#09090B" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="' + ptsA + '"/>' +
-      '<polyline fill="none" stroke="#FF6A1A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="' + ptsB + '"/>' +
-      xLabs +
-    '</svg>';
+      '<polyline vector-effect="non-scaling-stroke" fill="none" stroke="var(--series-a)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="' + ptsA + '"/>' +
+      '<polyline vector-effect="non-scaling-stroke" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="' + ptsB + '"/>' +
+      (n === 1 ? '<circle cx="' + xOf(0) + '" cy="' + yOf(trend[0][ka]) + '" r="6" fill="var(--series-a)"/>' +
+        '<circle cx="' + xOf(0) + '" cy="' + yOf(trend[0][kb]) + '" r="4" fill="var(--accent)"/>' : '') +
+    '</svg><div class="pk-points">' + points + '</div></div>';
   }
   function arenaPkHTML() {
     var AR = state.arena;
@@ -2758,7 +2922,7 @@
           avatarHTML(rmA ? (rmA.avatar_proxy || rmA.avatar) : '', rmA ? rmA.nick : AR.a, 'av-44') +
           '<div class="pk-slot-body">' +
             '<select id="pkSelectA" class="hl-select" aria-label="选择左侧主播">' + mkOpts(AR.a, AR.b) + '</select>' +
-            (rmA ? '<div class="hl-name-row">' + roleBadgeHTML(rmA) + statusPill(rmA.live_status, true) + '</div>' : '') +
+            (rmA ? '<span class="pk-mobile-name">' + esc(rmA.nick || AR.a) + '</span><div class="hl-name-row">' + roleBadgeHTML(rmA) + statusPill(rmA.live_status, true) + '</div>' : '') +
           '</div>' +
         '</div>' +
         '<div class="pk-vs">VS</div>' +
@@ -2766,7 +2930,7 @@
           avatarHTML(rmB ? (rmB.avatar_proxy || rmB.avatar) : '', rmB ? rmB.nick : AR.b, 'av-44') +
           '<div class="pk-slot-body">' +
             '<select id="pkSelectB" class="hl-select" aria-label="选择右侧主播">' + mkOpts(AR.b, AR.a) + '</select>' +
-            (rmB ? '<div class="hl-name-row" style="justify-content:flex-end">' + roleBadgeHTML(rmB) + statusPill(rmB.live_status, true) + '</div>' : '') +
+            (rmB ? '<span class="pk-mobile-name">' + esc(rmB.nick || AR.b) + '</span><div class="hl-name-row">' + roleBadgeHTML(rmB) + statusPill(rmB.live_status, true) + '</div>' : '') +
           '</div>' +
         '</div>' +
       '</div>';
@@ -2813,7 +2977,7 @@
       var chartHTML = '<div class="pk-chart-box">' +
         '<div class="pk-chart-head">' +
           '<div class="legend">' +
-            '<span class="lg"><i class="sw" style="background:#09090B"></i>' + esc(rmA.nick) + '</span>' +
+            '<span class="lg"><i class="sw" style="background:var(--series-a)"></i>' + esc(rmA.nick) + '</span>' +
             '<span class="lg"><i class="sw sw-rev"></i>' + esc(rmB.nick) + '</span>' +
           '</div>' +
           '<div class="rk-modes">' +
@@ -2853,7 +3017,7 @@
           var mins = num((r.hourly_minutes || [])[hh]);
           var ratio = mins / maxMin;
           var lv = mins <= 0 ? 'att-l0' : (ratio < 0.25 ? 'att-l1' : (ratio < 0.55 ? 'att-l2' : (ratio < 0.8 ? 'att-l3' : 'att-l4')));
-          tds += '<td><div class="mtx-cell ' + lv + '" title="' + esc((r.nick || r.room_id) + ' · ' + pad2(hh) + ':00–' + pad2((hh + 1) % 24) + ':00 · 累计 ' + fmtInt(mins) + ' 分钟') + '"></div></td>';
+          tds += '<td><div class="mtx-cell ' + lv + '"' + pointAttrs((r.nick || r.room_id) + ' · ' + pad2(hh) + ':00–' + pad2((hh + 1) % 24) + ':00 · 累计 ' + fmtInt(mins) + ' 分钟', !idx && !hh) + '></div></td>';
         }
         tds += '<td class="mtx-sum">' + esc(num(r.total_hours).toFixed(1)) + 'h<span class="mtx-sub">连勤 ' + fmtInt(r.streak_days) + '天</span></td>';
         return '<tr>' + tds + '</tr>';
@@ -2866,17 +3030,20 @@
         '<div class="sec-left"><span class="sec-idx mono">[02]</span><h2 id="mtxTitle">10 人 24 小时昼夜作息矩阵 & 勤奋榜</h2><span class="sec-en mono">CIRCADIAN MATRIX</span></div>' +
         '<div class="sec-meta mono">' + esc(startHint) + '</div>' +
       '</div>' +
-      '<div class="card mtx-card">' + body + '</div>' +
+      '<div class="card mtx-card"><div class="att-leg matrix-legend"><span>累计开播时间</span><span>少</span><i class="att-sw att-l0"></i><i class="att-sw att-l1"></i><i class="att-sw att-l2"></i><i class="att-sw att-l3"></i><i class="att-sw att-l4"></i><span>多</span></div>' + body + '</div>' +
     '</section>';
   }
-  function renderArenaContent() {
+  function renderArenaContent(updateMatrix) {
     var content = document.getElementById('content');
     if (!content || state.route.name !== 'arena') return;
-    content.innerHTML = arenaPkHTML() + arenaMatrixHTML();
+    // 两份数据独立返回，刷新对决时保留作息表的焦点和滚动位置。
+    var pk = content.querySelector('[aria-labelledby="pkTitle"]');
+    if (pk && !updateMatrix) pk.outerHTML = arenaPkHTML();
+    else content.innerHTML = arenaPkHTML() + arenaMatrixHTML();
   }
 
   /* ============================================================
-     M4: Swiss newspaper daily digest & native Canvas 2D PNG export
+     M4: Daily digest & native Canvas 2D PNG export
      ============================================================ */
   function shiftYmd(ymd, deltaDays) {
     var dt = parseYMD(ymd) || new Date();
@@ -2971,9 +3138,9 @@
       var bvsHTML = '<div class="dg-bvs">' +
         '<div class="duel-top"><span class="dg-subsec-t">老板 vs 员工' + (revHidden ? '弹幕热度战况' : '实时贡献战况') + '</span><span class="duel-quote">' + esc(B.headline || '') + '</span></div>' +
         '<div class="duel-bar" aria-hidden="true">' +
-          (pBehind > 0 ? '<span class="duel-seg is-behind" style="width:' + Math.max(2, pBehind).toFixed(1) + '%"></span>' : '') +
-          (pBoss > 0 ? '<span class="duel-seg is-boss" style="width:' + Math.max(2, pBoss).toFixed(1) + '%"></span>' : '') +
-          (pStaff > 0 ? '<span class="duel-seg is-staff" style="width:' + Math.max(2, pStaff).toFixed(1) + '%"></span>' : '') +
+          (pBehind > 0 ? '<span class="duel-seg is-behind" style="width:' + pBehind.toFixed(1) + '%"></span>' : '') +
+          (pBoss > 0 ? '<span class="duel-seg is-boss" style="width:' + pBoss.toFixed(1) + '%"></span>' : '') +
+          (pStaff > 0 ? '<span class="duel-seg is-staff" style="width:' + pStaff.toFixed(1) + '%"></span>' : '') +
         '</div>' +
         '<div class="duel-cols">' +
           '<div class="duel-item"><div class="duel-head"><span><i class="duel-dot is-behind"></i>黑心大老板 · ' + esc(B.behind ? B.behind.nick : 'DANK1NG') + '</span><span class="mono">' + pBehind.toFixed(1) + '%</span></div><div class="duel-val">' + (revHidden ? (fmtInt(B.behind && B.behind.chats) + ' 条') : ('¥' + money(B.behind && B.behind.revenue))) + '</div></div>' +
@@ -2991,20 +3158,20 @@
       var gifterClickable = gifterTop && gifterTop.uid && gifterTop.clickable !== false;
       var gifterNameHTML = gifterTop
         ? (gifterClickable
-            ? ('<button type="button" class="link-btn dg-aw-name" data-action="view-user" data-uid="' + esc(gifterTop.uid) + '" data-nick="' + esc(gifterTop.nick) + '" data-avatar="' + esc(safeAvatar(gifterTop.avatar)) + '">' + esc(gifterTop.nick) + verifiedDotHTML(gifterTop.verified) + '</button>')
+            ? ('<button type="button" class="link-btn dg-aw-name" data-action="view-user" data-uid="' + esc(gifterTop.uid) + '" data-nick="' + esc(gifterTop.nick) + '" data-avatar="' + esc(safeAvatar(gifterTop.avatar)) + '">' + '<span class="'+cosmeticClass(gifterTop.cosmetics,'nickname')+'">'+esc(gifterTop.nick)+'</span>' + verifiedDotHTML(gifterTop.verified) + '</button>')
             : ('<span class="dg-aw-name">' + esc(gifterTop.nick || '神秘水友') + verifiedDotHTML(gifterTop.verified) + '</span>'))
         : '';
       var aw3 = '<div class="dg-aw"><div class="dg-aw-top"><span class="dg-aw-idx">' + (revHidden ? '03 · 今日送礼王' : '03 · 榜一大哥') + '</span><span class="dg-aw-badge is-hot">TOP GIFTER</span></div>' +
-        (gifterTop ? ('<div class="dg-aw-who">' + avatarHTML(gifterTop.avatar, gifterTop.nick, 'av-36', !!gifterTop.anonymous) + gifterNameHTML + '</div><div class="dg-aw-val">' + (revHidden ? (fmtInt(gifterTop.count || 0) + ' 次') : ('¥' + money(gifterTop.amount))) + '</div><div class="dg-aw-sub">' + (gifterTop.count ? ('全站共送礼 ' + fmtInt(gifterTop.count) + ' 次') : '历史汇总归档记录') + '</div>') : '<div class="dg-aw-sub">当日暂无打赏</div>') + '</div>';
+        (gifterTop ? ('<div class="dg-aw-who">' + avatarHTML(gifterTop.avatar, gifterTop.nick, 'av-36', !!gifterTop.anonymous,gifterTop.cosmetics) + gifterNameHTML + '</div><div class="dg-aw-val">' + (revHidden ? (fmtInt(gifterTop.count || 0) + ' 次') : ('¥' + money(gifterTop.amount))) + '</div><div class="dg-aw-sub">' + (gifterTop.count ? ('全站共送礼 ' + fmtInt(gifterTop.count) + ' 次') : '历史汇总归档记录') + '</div>') : '<div class="dg-aw-sub">当日暂无打赏</div>') + '</div>';
 
       var chatterClickable = chatterTop && chatterTop.uid && chatterTop.clickable !== false;
       var chatterNameHTML = chatterTop
         ? (chatterClickable
-            ? ('<button type="button" class="link-btn dg-aw-name" data-action="view-user" data-uid="' + esc(chatterTop.uid) + '" data-nick="' + esc(chatterTop.nick) + '" data-avatar="' + esc(safeAvatar(chatterTop.avatar)) + '">' + esc(chatterTop.nick) + verifiedDotHTML(chatterTop.verified) + '</button>')
+            ? ('<button type="button" class="link-btn dg-aw-name" data-action="view-user" data-uid="' + esc(chatterTop.uid) + '" data-nick="' + esc(chatterTop.nick) + '" data-avatar="' + esc(safeAvatar(chatterTop.avatar)) + '">' + '<span class="'+cosmeticClass(chatterTop.cosmetics,'nickname')+'">'+esc(chatterTop.nick)+'</span>' + verifiedDotHTML(chatterTop.verified) + '</button>')
             : ('<span class="dg-aw-name">' + esc(chatterTop.nick || '神秘水友') + verifiedDotHTML(chatterTop.verified) + '</span>'))
         : '';
       var aw4 = '<div class="dg-aw"><div class="dg-aw-top"><span class="dg-aw-idx">04 · 全站话痨王</span><span class="dg-aw-badge">TOP CHATTER</span></div>' +
-        (chatterTop ? ('<div class="dg-aw-who">' + avatarHTML(chatterTop.avatar, chatterTop.nick, 'av-36', !!chatterTop.anonymous) + chatterNameHTML + '</div><div class="dg-aw-val">' + fmtInt(chatterTop.chats) + ' 条</div><div class="dg-aw-sub">主战场：' + esc(chatterTop.top_room_nick || '全宇宙') + '</div>') : '<div class="dg-aw-sub">' + (d.source === 'rollup' ? '归档摘要不含明细话痨榜' : '暂无弹幕记录') + '</div>') + '</div>';
+        (chatterTop ? ('<div class="dg-aw-who">' + avatarHTML(chatterTop.avatar, chatterTop.nick, 'av-36', !!chatterTop.anonymous,chatterTop.cosmetics) + chatterNameHTML + '</div><div class="dg-aw-val">' + fmtInt(chatterTop.chats) + ' 条</div><div class="dg-aw-sub">主战场：' + esc(chatterTop.top_room_nick || '全宇宙') + '</div>') : '<div class="dg-aw-sub">' + (d.source === 'rollup' ? '归档摘要不含明细话痨榜' : '暂无弹幕记录') + '</div>') + '</div>';
 
       var aw5 = '<div class="dg-aw"><div class="dg-aw-top"><span class="dg-aw-idx">' + (revHidden ? '05 · 高光礼物' : '05 · 最大单笔豪礼') + '</span><span class="dg-aw-badge">BIGGEST DROP</span></div>' +
         (giftTop ? ((revHidden ? '' : ('<div class="dg-aw-val">¥' + money(giftTop.amount) + '</div>')) + '<div class="dg-aw-name" style="font-size:' + (revHidden ? '17px;font-weight:700;margin:4px 0' : '13.5px') + '">' + esc(giftTop.item_name) + ' ×' + fmtInt(giftTop.count) + '</div><div class="dg-aw-sub">' + esc(giftTop.nick || '神秘水友') + ' 投喂给 ' + esc(giftTop.room_nick) + '（' + esc(fmtClock(giftTop.ts)) + '）</div>') : '<div class="dg-aw-sub">' + (d.source === 'rollup' ? '归档摘要不含单笔明细' : '当日暂无付费礼物') + '</div>') + '</div>';
@@ -3070,8 +3237,9 @@
   function truncText(ctx, text, maxW) {
     var s = String(text || '');
     if (ctx.measureText(s).width <= maxW) return s;
-    while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
-    return s + '…';
+    var chars = Array.from(s);
+    while (chars.length > 1 && ctx.measureText(chars.join('') + '…').width > maxW) chars.pop();
+    return chars.join('') + '…';
   }
   function exportDigestPng() {
     var D = state.digest;
@@ -3082,7 +3250,9 @@
     try {
       var W = 750;
       var hls = Array.isArray(d.highlights) ? d.highlights.slice(0, 3) : [];
-      var H = 1090 + (hls.length ? 160 : 0);
+      // 预留页脚，按实际高光行数和成绩单行数收紧画布。
+      var boardRows = Math.ceil(Math.min(6, (d.ranking || []).length) / 2);
+      var H = 830 + (hls.length ? 30 + hls.length * 46 : 0) + boardRows * 28;
       var dpr = 2;
       var canvas = document.createElement('canvas');
       canvas.width = W * dpr;
@@ -3090,8 +3260,8 @@
       var ctx = canvas.getContext('2d');
       ctx.scale(dpr, dpr);
 
-      var sans = '"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,sans-serif';
-      var mono = '"JetBrains Mono","SFMono-Regular",Consolas,monospace';
+      var sans = getComputedStyle(document.body).fontFamily;
+      var mono = sans;
 
       // Canvas background
       ctx.fillStyle = '#F5F5F7';
@@ -3111,9 +3281,9 @@
       var cw = x1 - x0;
       var y = pad + 32;
 
-      // Top heavy Swiss rule
-      ctx.fillStyle = '#09090B';
-      ctx.fillRect(x0, y, cw, 4);
+      // 品牌色刊头与浅分隔线，与网页版共用层级
+      ctx.fillStyle = '#ED6816';
+      ctx.fillRect(x0, y, 52, 4);
       y += 22;
 
       ctx.font = '700 12px ' + mono;
@@ -3127,8 +3297,8 @@
       ctx.textAlign = 'left';
 
       y += 40;
-      ctx.font = '800 34px ' + sans;
-      ctx.fillStyle = '#09090B';
+      ctx.font = '650 36px ' + sans;
+      ctx.fillStyle = '#1D1D1F';
       ctx.fillText('牛牛每日晚报', x0, y);
 
       ctx.textAlign = 'right';
@@ -3138,8 +3308,8 @@
       ctx.textAlign = 'left';
 
       y += 18;
-      ctx.fillStyle = '#09090B';
-      ctx.fillRect(x0, y, cw, 1.5);
+      ctx.fillStyle = '#E5E5EA';
+      ctx.fillRect(x0, y, cw, 1);
       y += 24;
 
       // 4 KPIs
@@ -3161,10 +3331,10 @@
         ctx.fillText(item.k, kx, y);
         ctx.font = '700 23px ' + mono;
         ctx.fillStyle = item.hot ? '#E05206' : '#09090B';
-        ctx.fillText(truncText(ctx, item.v, kw - 10), kx, y + 30);
+        ctx.fillText(item.v, kx, y + 30, kw - 10);
         ctx.font = '400 11.5px ' + sans;
         ctx.fillStyle = '#71717A';
-        ctx.fillText(item.s, kx, y + 50);
+        ctx.fillText(item.s, kx, y + 50, kw - 8);
       });
       y += 68;
       ctx.fillStyle = '#E4E4E7';
@@ -3177,7 +3347,7 @@
       var pBoss = num(B.boss && B.boss.share_pct);
       var pStaff = num(B.staff && B.staff.share_pct);
       ctx.font = '700 14px ' + sans;
-      ctx.fillStyle = '#09090B';
+      ctx.fillStyle = '#1D1D1F';
       ctx.fillText('今天谁在养公司？ BOSS VS STAFF', x0, y);
       ctx.textAlign = 'right';
       ctx.font = '600 13px ' + sans;
@@ -3190,29 +3360,29 @@
       ctx.fill();
       var bx = x0;
       var segs = [
-        { p: pBehind, col: '#09090B' },
+        { p: pBehind, col: '#4577B8' },
         { p: pBoss, col: '#FF6A1A' },
-        { p: pStaff, col: '#12B76A' }
+        { p: pStaff, col: '#28A389' }
       ];
       segs.forEach(function (sg) {
         if (sg.p <= 0) return;
-        var sw = Math.max(8, (sg.p / 100) * cw);
+        var sw = (sg.p / 100) * cw;
         if (bx + sw > x1) sw = x1 - bx;
         ctx.fillStyle = sg.col;
         ctx.fillRect(bx, y, sw, 14);
-        bx += sw + 2;
+        bx += sw;
       });
       y += 32;
       ctx.font = '500 12px ' + mono;
       ctx.fillStyle = '#3F3F46';
       if (revHidden) {
-        ctx.fillText('● DANK1NG ' + fmtInt(B.behind && B.behind.chats) + '条 (' + pBehind.toFixed(1) + '%)', x0, y);
-        ctx.fillText('● 苏弟 ' + fmtInt(B.boss && B.boss.chats) + '条 (' + pBoss.toFixed(1) + '%)', x0 + 225, y);
-        ctx.fillText('● 牛牛传媒 ' + fmtInt(B.staff && B.staff.chats) + '条 (' + pStaff.toFixed(1) + '%)', x0 + 430, y);
+        ctx.fillText('● DANK1NG ' + fmtInt(B.behind && B.behind.chats) + '条 (' + pBehind.toFixed(1) + '%)', x0, y, 198);
+        ctx.fillText('● 苏弟 ' + fmtInt(B.boss && B.boss.chats) + '条 (' + pBoss.toFixed(1) + '%)', x0 + 225, y, 198);
+        ctx.fillText('● 牛牛传媒 ' + fmtInt(B.staff && B.staff.chats) + '条 (' + pStaff.toFixed(1) + '%)', x0 + 430, y, 198);
       } else {
-        ctx.fillText('● DANK1NG ¥' + money(B.behind && B.behind.revenue) + ' (' + pBehind.toFixed(1) + '%)', x0, y);
-        ctx.fillText('● 苏弟 ¥' + money(B.boss && B.boss.revenue) + ' (' + pBoss.toFixed(1) + '%)', x0 + 225, y);
-        ctx.fillText('● 牛牛传媒 ¥' + money(B.staff && B.staff.revenue) + ' (' + pStaff.toFixed(1) + '%)', x0 + 430, y);
+        ctx.fillText('● DANK1NG ¥' + money(B.behind && B.behind.revenue) + ' (' + pBehind.toFixed(1) + '%)', x0, y, 198);
+        ctx.fillText('● 苏弟 ¥' + money(B.boss && B.boss.revenue) + ' (' + pBoss.toFixed(1) + '%)', x0 + 225, y, 198);
+        ctx.fillText('● 牛牛传媒 ¥' + money(B.staff && B.staff.revenue) + ' (' + pStaff.toFixed(1) + '%)', x0 + 430, y, 198);
       }
       y += 22;
 
@@ -3266,19 +3436,16 @@
         var row = Math.floor(i / 2);
         var cx = x0 + col * (cardW + gap);
         var cy = y + row * (cardH + gap);
-        canvasRoundRect(ctx, cx, cy, cardW, cardH, 11);
-        ctx.fillStyle = '#FAFAFB';
+        canvasRoundRect(ctx, cx, cy, cardW, cardH, 16);
+        ctx.fillStyle = c.hot ? '#FFF5ED' : '#F5F5F7';
         ctx.fill();
-        ctx.strokeStyle = '#E4E4E7';
-        ctx.lineWidth = 1;
-        ctx.stroke();
 
         ctx.font = '700 12px ' + mono;
         ctx.fillStyle = c.hot ? '#E05206' : '#71717A';
         ctx.fillText(c.idx, cx + 16, cy + 26);
 
         ctx.font = '700 17px ' + sans;
-        ctx.fillStyle = '#09090B';
+        ctx.fillStyle = '#1D1D1F';
         ctx.fillText(truncText(ctx, c.name, cardW - 32), cx + 16, cy + 56);
 
         ctx.font = '700 22px ' + mono;
@@ -3294,7 +3461,7 @@
       // Top 3 highlights if any
       if (hls.length) {
         ctx.font = '700 14px ' + sans;
-        ctx.fillStyle = '#09090B';
+        ctx.fillStyle = '#1D1D1F';
         ctx.fillText('当日高光名场面 Top ' + hls.length, x0, y);
         y += 14;
         hls.forEach(function (ev) {
@@ -3304,16 +3471,16 @@
           ctx.strokeStyle = '#E4E4E7';
           ctx.stroke();
           ctx.font = '700 13px ' + sans;
-          ctx.fillStyle = '#09090B';
+          ctx.fillStyle = '#1D1D1F';
           ctx.fillText(truncText(ctx, ev.nick + '  ' + fmtClock(ev.ts), 220), x0 + 12, y + 24);
           var kwTxt = (ev.keywords || []).slice(0, 2).map(function (k) { return '#' + k.text; }).join(' ');
           ctx.font = '500 12px ' + sans;
           ctx.fillStyle = '#52525B';
-          ctx.fillText(truncText(ctx, kwTxt, 260), x0 + 235, y + 24);
+          ctx.fillText(truncText(ctx, kwTxt, 235), x0 + 235, y + 24);
           ctx.textAlign = 'right';
           ctx.font = '700 13px ' + mono;
           ctx.fillStyle = '#E05206';
-          ctx.fillText(num(ev.multiplier).toFixed(1) + '× (' + fmtInt(ev.count) + '条/分)', x1 - 12, y + 24);
+          ctx.fillText(num(ev.multiplier).toFixed(1) + '× (' + fmtInt(ev.count) + '条/分)', x1 - 12, y + 24, 145);
           ctx.textAlign = 'left';
           y += 46;
         });
@@ -3323,9 +3490,10 @@
       // Compact Top 6 Scoreboard
       var rks = (d.ranking || []).slice(0, 6);
       ctx.font = '700 14px ' + sans;
-      ctx.fillStyle = '#09090B';
+      ctx.fillStyle = '#1D1D1F';
+      y += 8;
       ctx.fillText((revHidden ? '当日弹幕热度 Top ' : '当日流水 Top ') + rks.length, x0, y);
-      y += 18;
+      y += 26;
       rks.forEach(function (r, idx) {
         var col = idx % 2;
         var row = Math.floor(idx / 2);
@@ -3335,19 +3503,19 @@
         ctx.fillStyle = idx === 0 ? '#E05206' : '#71717A';
         ctx.fillText(pad2(idx + 1), rx, ry);
         ctx.font = '600 12.5px ' + sans;
-        ctx.fillStyle = '#09090B';
+        ctx.fillStyle = '#1D1D1F';
         ctx.fillText(truncText(ctx, r.nick, 140), rx + 24, ry);
         ctx.textAlign = 'right';
         ctx.font = '600 12px ' + mono;
         ctx.fillStyle = '#3F3F46';
-        ctx.fillText(revHidden ? (fmtInt(r.chats) + '条 (' + num(r.share_pct).toFixed(1) + '%)') : ('¥' + money(r.revenue)), rx + cardW, ry);
+        ctx.fillText(revHidden ? (fmtInt(r.chats) + '条 (' + num(r.share_pct).toFixed(1) + '%)') : ('¥' + money(r.revenue)), rx + cardW, ry, cardW - 172);
         ctx.textAlign = 'left';
       });
 
       // Footer
       var fy = H - pad - 44;
-      ctx.fillStyle = '#09090B';
-      ctx.fillRect(x0, fy, cw, 2);
+      ctx.fillStyle = '#E5E5EA';
+      ctx.fillRect(x0, fy, cw, 1);
       ctx.font = '600 11.5px ' + mono;
       ctx.fillStyle = '#52525B';
       ctx.fillText('NNCM.TOP  ·  牛牛宇宙实时数据晚报', x0, fy + 22);
@@ -3394,7 +3562,7 @@
   }
   function giftersSearchHeroHTML() {
     var C = state.consumers;
-    return '<section class="card cs-hero-search" aria-label="查询个人欧非战绩">' +
+    return '<section class="cs-hero-search" aria-label="查询个人欧非战绩">' +
       '<div class="cs-hero-head">' +
         '<div class="cs-hero-title"><i class="rail-sq" aria-hidden="true"></i><span>查一查自己或大哥的欧非战绩</span></div>' +
         '<span class="cs-hero-hint mono">支持虎牙昵称模糊搜或精确 UID · 实时核算投入 / 开出 / 爆率</span>' +
@@ -3572,7 +3740,10 @@
       '</div>';
     } else {
       var baseIdx = (P.page - 1) * (P.page_size || 50);
-      gridHTML = '<div class="cs-grid">' + items.map(function (u, i) {
+      var columns = revHidden ? ['欧非状态', '盲盒回报率', '参与次数'] : ['总投入', '总开出', '欧非差额'];
+      gridHTML = '<div class="card cs-grid"><div class="cs-columns" aria-hidden="true"><span>排名 · 水友与关联主播</span>' +
+        '<div class="cs-metrics">' + columns.map(function (label) { return '<span>' + label + '</span>'; }).join('') + '</div></div>' +
+        items.map(function (u, i) {
         var rk = baseIdx + i + 1;
         var rkCls = rk === 1 ? ' is-p1' : (rk <= 3 ? ' is-p2' : '');
         var isSelf = !!u.is_self;
@@ -3581,7 +3752,7 @@
         var rmChips = (u.rooms || []).map(function (rm) {
           return '<span class="uf-rm">' + esc(rm.nick) + (!revHidden && rm.spend != null ? (' ¥' + money(rm.spend)) : '') + '</span>';
         }).join('');
-        var roiBadge = u.roi_pct != null ? '<span class="role-tag" style="margin-left:auto">回报率 ' + num(u.roi_pct).toFixed(1) + '%</span>' : '';
+        var roiBadge = u.roi_pct != null ? '<span class="cs-roi">回报率 ' + num(u.roi_pct).toFixed(1) + '%</span>' : '';
         var selfTag = isSelf ? '<span class="self-tag">我自己</span>' : '';
         var metricsHTML;
         if (revHidden && !isSelf) {
@@ -3600,14 +3771,14 @@
         var cardInner =
           '<div class="cs-card-top">' +
             '<span class="cs-rank' + rkCls + '">' + pad2(rk) + '</span>' +
-            avatarHTML(u.avatar, u.nick, 'av-44', !!u.anonymous) +
+            avatarHTML(u.avatar, u.nick, 'av-44', !!u.anonymous,u.cosmetics) +
             '<div class="cs-who">' +
-              '<div class="cs-nick" title="' + esc(u.nick) + '">' + esc(u.nick) + verifiedDotHTML(u.verified) + selfTag + '</div>' +
+              '<div class="cs-nick'+cosmeticClass(u.cosmetics,'nickname')+'" title="' + esc(u.nick) + '">' + esc(u.nick) + verifiedDotHTML(u.verified) + selfTag + '</div>' +
               (rmChips ? '<div class="uf-rooms">' + rmChips + '</div>' : '') +
             '</div>' +
             roiBadge +
           '</div>' + metricsHTML;
-        var cardCls = 'card cs-card cs-row' + (isSelf ? ' is-self' : '') + (canClick ? '' : ' is-static');
+        var cardCls = 'cs-card cs-row' + (revHidden && isSelf ? ' has-amounts' : '') + (isSelf ? ' is-self' : '') + (canClick ? '' : ' is-static');
         if (canClick && href) {
           var fbAttr = (!isSelf && fb) ? (' data-action="cs-open-card" data-uid="' + esc(u.uid) + '" data-fb-range="' + esc(fb.key) + '"') : '';
           return '<a class="' + cardCls + '" href="' + href + '"' + fbAttr + '>' + cardInner + '</a>';
@@ -3724,9 +3895,9 @@
     var pnlSub = num(S.pnl) > 0.004 ? '盲盒净赚 · 欧皇' : (num(S.pnl) < -0.004 ? '盲盒净亏 · 非酋' : '直刷持平');
     var headCard = '<section class="card cd-head">' +
       '<div class="cd-who">' +
-        avatarHTML(d.avatar, d.nick, 'av-64') +
+        avatarHTML(d.avatar, d.nick, 'av-64',false,d.cosmetics) +
         '<div class="cd-id">' +
-          '<h1 class="cd-nick">' + esc(d.nick || d.uid) + '</h1>' +
+          '<h1 class="cd-nick'+cosmeticClass(d.cosmetics,'nickname')+'">' + esc(d.nick || d.uid) + '</h1>' +
           '<div class="cd-sub">UID ' + esc(d.uid_masked || d.uid) + ' · ' + esc(d.range ? d.range.label : '') + ' · 投喂 ' + fmtInt(S.room_count) + ' 位主播' + (S.roi_pct != null ? (' · 综合爆率 ' + num(S.roi_pct).toFixed(1) + '%') : '') + '</div>' +
           tagsHTML +
         '</div>' +
@@ -3814,11 +3985,11 @@
       var maxV = 1;
       daily.forEach(function (x) { maxV = Math.max(maxV, num(x.spend), num(x.output)); });
       var dailyHTML = daily.length
-        ? '<div class="cd-bar" style="background:#fff"><span class="att-title">逐日投入 vs 开出趋势</span><div class="legend"><span class="lg"><i class="sw" style="background:#09090B"></i>投入</span><span class="lg"><i class="sw sw-rev"></i>开出</span></div></div>' +
+        ? '<div class="cd-bar" style="background:#fff"><span class="att-title">逐日投入 vs 开出趋势</span><div class="legend"><span class="lg"><i class="sw" style="background:var(--series-a)"></i>投入</span><span class="lg"><i class="sw sw-rev"></i>开出</span></div></div>' +
           '<div class="cd-daily">' + daily.map(function (x) {
             var hs = num(x.spend) > 0 ? Math.max(6, Math.round((num(x.spend) / maxV) * 100)) : 2;
             var ho = num(x.output) > 0 ? Math.max(6, Math.round((num(x.output) / maxV) * 100)) : 2;
-            return '<div class="cd-day-col" title="' + esc(x.day + ' · 投入 ¥' + money(x.spend) + ' · 开出 ¥' + money(x.output)) + '">' +
+            return '<div class="cd-day-col"' + pointAttrs(x.day + ' · 投入 ¥' + money(x.spend) + ' · 开出 ¥' + money(x.output), x === daily[0]) + '>' +
               '<div class="cd-day-bars"><span class="cd-day-b is-sp" style="height:' + hs + '%"></span><span class="cd-day-b is-out" style="height:' + ho + '%"></span></div>' +
               '<span class="cd-day-lab">' + esc(x.day.slice(5)) + '</span>' +
             '</div>';
@@ -4113,8 +4284,8 @@
     }
     modalRoot.innerHTML = '<div class="overlay" data-overlay="modal"><div class="um" role="dialog" aria-modal="true" aria-labelledby="umTitle">' +
       '<div class="um-head">' +
-        avatarHTML(avatar, nick, 'av-44') +
-        '<div class="um-id"><h2 class="um-nick" id="umTitle">' + esc(nick || '用户') + '</h2><div class="um-sub">' + esc(sub) + '</div></div>' +
+        avatarHTML(avatar, nick, 'av-44',false,d&&d.cosmetics) +
+        '<div class="um-id"><h2 class="um-nick'+cosmeticClass(d&&d.cosmetics,'nickname')+'" id="umTitle">' + esc(nick || '用户') + '</h2><div class="um-sub">' + esc(sub) + '</div></div>' +
         '<div class="um-actions">' +
           '<a class="btn btn-ghost btn-xs" href="#/gifter/' + encodeURIComponent(m.uid) + '" title="查看完整总投入、总开出与盲盒爆率账本">欧非账本</a>' +
           '<button type="button" class="icon-btn" data-action="modal-retry" title="刷新该用户数据" aria-label="刷新">' + IC.refresh + '</button>' +
@@ -4219,9 +4390,10 @@
       var list = '<ul class="um-list">' + C.items.map(function (c) {
         var rTag = c.room_nick ? '<span class="um-room">' + esc(c.room_nick) + '</span>' : '';
         var canClick = Boolean(c.uid) && c.clickable !== false;
+        var cosmetics=c.anonymous?[]:c.cosmetics,decorated=avatarHTML(c.avatar,c.nick,'av-20',!!c.anonymous,cosmetics)+'<span class="cm-author-name'+cosmeticClass(cosmetics,'nickname')+'">'+esc(c.nick||'神秘水友')+verifiedDotHTML(c.verified)+'</span>';
         var uBtn = canClick
-          ? '<button type="button" class="link-btn" style="font-size:12px;margin-right:6px" data-action="view-user" data-uid="' + esc(c.uid) + '" data-nick="' + esc(c.nick) + '" data-avatar="' + esc(safeAvatar(c.avatar)) + '" data-room="" data-range="' + esc(C.range) + '">' + esc(c.nick || '神秘水友') + verifiedDotHTML(c.verified) + '</button>'
-          : '<span style="color:var(--muted);margin-right:6px">' + esc(c.nick || '神秘水友') + verifiedDotHTML(c.verified) + '</span>';
+          ? '<button type="button" class="link-btn cm-author" data-action="view-user" data-uid="'+esc(c.uid)+'" data-nick="'+esc(c.nick)+'" data-avatar="'+esc(safeAvatar(c.avatar))+'" data-room="" data-range="'+esc(C.range)+'">'+decorated+'</button>'
+          : '<span class="cm-author">'+decorated+'</span>';
         return '<li><span class="um-time">' + esc(fmtMDHM(c.ts)) + '</span><span class="um-detail">' + uBtn + highlightHTML(c.content || '', C.q.trim()) + rTag + '</span></li>';
       }).join('') + '</ul>';
       body = '<div class="um-body">' +
@@ -4229,6 +4401,22 @@
         list +
         (C.hasMore ? '<div class="um-more"><button type="button" class="btn btn-sm" data-action="cm-more"' + (C.loadingMore ? ' disabled' : '') + '>' + (C.loadingMore ? '加载中…' : '加载更多弹幕') + '</button></div>' : '') +
       '</div>';
+    }
+
+    var existingCm = document.getElementById('cmSearchQ');
+    if (existingCm && !focusInput && oldBody) {
+      var pillEls = modalRoot.querySelectorAll('[data-action="cm-range"]');
+      for (var pi = 0; pi < pillEls.length; pi++) {
+        pillEls[pi].classList.toggle('is-on', pillEls[pi].dataset.range === C.range);
+      }
+      var tmpDiv = document.createElement('div');
+      tmpDiv.innerHTML = body;
+      var newBody = tmpDiv.firstElementChild;
+      if (newBody) {
+        oldBody.parentNode.replaceChild(newBody, oldBody);
+        if (prevScroll > 0) newBody.scrollTop = prevScroll;
+      }
+      return;
     }
 
     modalRoot.innerHTML = '<div class="overlay" data-overlay="chat-modal"><div class="um" role="dialog" aria-modal="true" aria-labelledby="cmTitle">' +
@@ -4252,8 +4440,8 @@
       }
     }
   }
-  function trapModalTab(e) {
-    var root = modalRoot.querySelector('.um');
+  function trapModalTab(e, root) {
+    root = root || modalRoot.querySelector('.um');
     if (!root) return;
     var els = $$('button:not([disabled]), a[href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])', root).filter(function (el) { return el.offsetParent !== null || el === document.activeElement; });
     if (!els.length) { e.preventDefault(); return; }
@@ -4319,8 +4507,17 @@
     var lbTxt = vis === 'public'
       ? '完整公开虎牙昵称与头像'
       : (vis === 'masked' ? '显示脱敏昵称（如 欧***神）' : '匿名占位（神秘水友 #名次）');
-    var srTxt = profPub ? '允许他人检索并查看档案' : '仅自己可见，他人不可检索';
-    return '榜单展示：' + lbTxt + ' · 检索与档案：' + srTxt;
+    var srTxt;
+    if (!profPub) {
+      srTxt = '仅自己可见，他人不可检索（公屏显示为神秘水友）';
+    } else if (vis === 'public') {
+      srTxt = '他人可搜到你的弹幕、完整真名、头像与个人档案';
+    } else if (vis === 'masked') {
+      srTxt = '他人可搜到你的弹幕，但仅显示脱敏昵称、不可点进档案';
+    } else {
+      srTxt = '他人可搜到你的弹幕内容，但作者显示为神秘水友、不可点进档案';
+    }
+    return '榜单与昵称：' + lbTxt + ' · 检索与弹幕流：' + srTxt;
   }
   function startMeBind() {
     var B = state.me.bind;
@@ -4606,9 +4803,9 @@
     var heroHTML =
       '<section class="card me-hero">' +
         '<div class="me-hero-who">' +
-          avatarHTML(member.huya_avatar, member.huya_nick || member.username, 'av-64') +
+          avatarHTML(member.huya_avatar, member.huya_nick || member.username, 'av-64',false,member.cosmetics) +
           '<div class="me-hero-id">' +
-            '<div class="me-hero-name">' + esc(member.huya_nick || member.username) + verifiedDotHTML(true) + '</div>' +
+            '<div class="me-hero-name'+cosmeticClass(member.cosmetics,'nickname')+'">' + esc(member.huya_nick || member.username) + verifiedDotHTML(true) + '</div>' +
             '<div class="me-hero-sub mono">虎牙 UID ' + esc(member.huya_uid) + ' · 账号 ' + esc(member.username) + ' · 绑定于 ' + esc(boundDate) + '</div>' +
           '</div>' +
         '</div>' +
@@ -4628,14 +4825,14 @@
         '</div>' +
         '<div class="me-privacy-grid">' +
           '<div class="me-priv-item">' +
-            '<div class="me-priv-k">榜单展示方式</div>' +
-            '<div class="me-seg" role="group" aria-label="榜单展示方式">' + visBtns + '</div>' +
+            '<div class="me-priv-k">榜单与昵称展示方式</div>' +
+            '<div class="me-seg" role="group" aria-label="榜单与昵称展示方式">' + visBtns + '</div>' +
           '</div>' +
           '<div class="me-priv-item">' +
-            '<div class="me-priv-k">允许他人检索与查看个人档案</div>' +
+            '<div class="me-priv-k">允许他人检索弹幕与查看档案（与左侧昵称开关联动）</div>' +
             '<button type="button" class="me-switch' + (profPub ? ' is-on' : '') + '" role="switch" aria-checked="' + (profPub ? 'true' : 'false') + '" data-action="me-profile-toggle"' + (P.saving ? ' disabled' : '') + '>' +
               '<span class="me-switch-knob"></span>' +
-              '<span class="me-switch-txt">' + (profPub ? '已开启：允许水友检索与查看' : '已关闭（默认）：仅自己可见') + '</span>' +
+              '<span class="me-switch-txt">' + (profPub ? '已开启：按左侧展示方式露出' : '已关闭（默认）：仅自己可见') + '</span>' +
             '</button>' +
           '</div>' +
         '</div>' +
@@ -4901,7 +5098,7 @@
         setTab('search', false);
         setTimeout(function () {
           var panel = document.getElementById('rankPanel');
-          if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
           var inp = document.getElementById('roomSearchQ');
           if (inp) { inp.focus({ preventScroll: true }); }
         }, 40);
@@ -5086,9 +5283,9 @@
       case 'rs-clear': {
         state.roomSearch.q = '';
         state.roomSearch.rangeOverride = '';
-        runRoomSearch(false);
         var ri = document.getElementById('roomSearchQ');
-        if (ri) { try { ri.focus(); } catch (err) {} }
+        if (ri) { ri.value = ''; try { ri.focus(); } catch (err) {} }
+        runRoomSearch(false);
         break;
       }
       case 'rs-more': runRoomSearch(true); break;
@@ -5128,9 +5325,11 @@
       case 'pal-opt': activatePaletteOption(Number(actEl.dataset.opt)); break;
     }
   }
+  var imeComposing = false;
   function onInput(e) {
     var t = e.target;
     if (!t || !t.id) return;
+    if (imeComposing || e.isComposing) return;
     if (t.id === 'filterQ') {
       state.q = t.value;
       var cb = document.querySelector('.fclear');
@@ -5188,9 +5387,39 @@
     setTab(TABS[next].key, true);
     return true;
   }
+  // 只在数据中心管理共享会员弹窗的焦点，不改变其他页面或认证流程。
+  function watchMemberDialog() {
+    var trigger;
+    function attach() {
+      var dialog = document.getElementById('nnMemberDialog');
+      if (!dialog) return;
+      mount.disconnect();
+      function syncFocus() {
+        if (dialog.hidden) {
+          if (trigger && trigger.isConnected) trigger.focus();
+          trigger = null;
+        } else if (!dialog.contains(document.activeElement)) {
+          trigger = trigger || document.activeElement;
+          var close = dialog.querySelector('.nnm-close');
+          if (close) close.focus();
+        }
+      }
+      new MutationObserver(syncFocus).observe(dialog, { childList: true, attributeFilter: ['hidden'] });
+      syncFocus();
+    }
+    var mount = new MutationObserver(attach);
+    mount.observe(document.body, { childList: true });
+    attach();
+  }
   function onKeydown(e) {
     var key = e.key || '';
     var lower = key.toLowerCase();
+    var member = document.getElementById('nnMemberDialog');
+    if (member && !member.hidden) {
+      if (key === 'Tab') trapModalTab(e, member);
+      if ((e.metaKey || e.ctrlKey) && lower === 'k') e.preventDefault();
+      return;
+    }
     // palette has priority
     if (state.palette.open) {
       if ((e.metaKey || e.ctrlKey) && lower === 'k') { e.preventDefault(); closePalette(); return; }
@@ -5242,6 +5471,76 @@
       if (!e.metaKey && !e.ctrlKey && !e.altKey) onTabKeys(e);
     }
   }
+  // 图表沿用同一套读数。每组只占一个 Tab 停靠点，可用方向键逐格查看。
+  function inspectPoint(e) {
+    if (!e.target.closest) return;
+    var point = e.target.closest('[data-value],.bucket');
+    var tip = document.getElementById('pointTip');
+    if (!point) {
+      if (tip && !tip.hidden) tip.hidden = true;
+      return;
+    }
+    if (point.matches('.bucket')) {
+      if (tip) tip.hidden = true;
+      showChartTip(point);
+      return;
+    }
+    if (!tip) {
+      tip = document.createElement('div');
+      tip.id = 'pointTip';
+      tip.className = 'point-tip';
+      tip.setAttribute('role', 'tooltip');
+      document.body.appendChild(tip);
+    }
+    tip.textContent = point.dataset.value;
+    tip.hidden = false;
+    var box = point.getBoundingClientRect();
+    var left = box.left + (box.width - tip.offsetWidth) / 2;
+    var top = box.top - tip.offsetHeight - 8;
+    tip.style.left = Math.max(8, Math.min(innerWidth - tip.offsetWidth - 8, left)) + 'px';
+    tip.style.top = (top < 8 ? box.bottom + 8 : top) + 'px';
+  }
+  function onPointScroll() {
+    var focused = document.activeElement;
+    var tip = document.getElementById('pointTip');
+    if (!tip || tip.hidden) return;
+    if (!focused || focused.dataset.value !== tip.textContent) { hidePointTip(); return; }
+    var box = focused.getBoundingClientRect();
+    var scroller = focused.closest('.mtx-scroll,.att-cal,.cd-daily');
+    var bounds = scroller && scroller.getBoundingClientRect();
+    if (box.bottom < 0 || box.top > innerHeight ||
+        (bounds && (box.right <= bounds.left || box.left >= bounds.right))) {
+      hidePointTip();
+    } else {
+      inspectPoint({ target: focused });
+    }
+  }
+  function hidePointTip() {
+    var tip = document.getElementById('pointTip');
+    if (tip && !tip.hidden) tip.hidden = true;
+  }
+  function onPointKeys(e) {
+    if (e.key === 'Escape') { hidePointTip(); hideChartTip(); return; }
+    if (!e.target.closest) return;
+    var point = e.target.closest('[data-value],.bucket');
+    if (!point || !/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+    var group = point.closest('.mtx-table,.att-cal,.att-24,.cd-daily,.pk-points,.chart-buckets');
+    if (!group) return;
+    var points = $$('[data-value],.bucket', group);
+    var cols = group.matches('.mtx-table') ? 24 : group.matches('.att-cal') ? getComputedStyle(group).gridTemplateColumns.split(' ').length : 1;
+    var delta = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols }[e.key];
+    var next = points[points.indexOf(point) + delta];
+    e.preventDefault();
+    if (next) {
+      point.tabIndex = -1;
+      next.tabIndex = 0;
+      next.focus();
+    }
+  }
+  function pointAttrs(label, first) {
+    return ' tabindex="' + (first ? 0 : -1) + '" role="img" aria-label="' + esc(label) + '" data-value="' + esc(label) + '"';
+  }
+
   function onMouseOver(e) {
     var t = e.target;
     if (!t || !t.closest) return;
@@ -5265,6 +5564,7 @@
     if (cell && !cell.classList.contains('is-empty') && cell.dataset.tip) setTelReadout(cell.dataset.tip);
   }
   function onFocusOut(e) {
+    if (e.target.closest('.bucket')) hideChartTip();
     var t = e.target;
     if (!t || !t.closest) return;
     var cell = t.closest('.ts-cell');
@@ -5273,11 +5573,7 @@
   function onResize() {
     positionTabThumb();
   }
-  function onVisibility() {
-    if (!document.hidden && !state.paused && Date.now() - state.lastFetchAt > AUTO_REFRESH_MS) {
-      loadData({ force: true, reason: 'visible' });
-    }
-  }
+  function onVisibility() { pollIfDue(); }
 
   /* ============================================================
      init
@@ -5291,6 +5587,30 @@
     if (IS_MAC) $$('.kbd-btn').forEach(function (k) { k.textContent = '⌘K'; });
 
     document.addEventListener('click', onClick);
+    document.addEventListener('focusin', inspectPoint);
+    document.addEventListener('focusout', hidePointTip);
+    // 用实际指针移动触发悬停。键盘切换读数导致的自动滚动也会触发 pointerover。
+    document.addEventListener('pointermove', function (e) {
+      var cell = e.target.closest('[data-value]');
+      if (!cell) return;
+      var tip = document.getElementById('pointTip');
+      if (!tip || tip.hidden || tip.textContent !== cell.dataset.value) inspectPoint(e);
+    });
+    document.addEventListener('pointerout', function (e) {
+      var cell = e.target.closest('[data-value]');
+      if (!cell || cell.contains(e.relatedTarget)) return;
+      var tip = document.getElementById('pointTip');
+      if (tip && tip.textContent === cell.dataset.value) hidePointTip();
+    });
+    document.addEventListener('click', inspectPoint);
+    document.addEventListener('keydown', onPointKeys);
+    document.addEventListener('scroll', onPointScroll, true);
+    window.addEventListener('hashchange', hidePointTip);
+    document.addEventListener('compositionstart', function () { imeComposing = true; });
+    document.addEventListener('compositionend', function (e) {
+      imeComposing = false;
+      onInput(e);
+    });
     document.addEventListener('input', onInput);
     document.addEventListener('change', function (e) {
       var t = e.target;
@@ -5316,6 +5636,7 @@
         loadConsumers(true);
       }
     });
+    watchMemberDialog();
     document.addEventListener('keydown', onKeydown);
     document.addEventListener('mouseover', onMouseOver);
     document.addEventListener('mouseout', onMouseOut);
@@ -5335,21 +5656,20 @@
       }
     });
 
-    setInterval(function () {
-      if (document.hidden || state.paused || state.tab === 'search' || state.modal.open || state.chatModal.open || state.palette.open) return;
-      loadData({ force: true, reason: 'auto' });
-    }, AUTO_REFRESH_MS);
+    setInterval(pollIfDue, 3000);
 
     state.route = { name: '__init__' };
     onRouteChange();
+    loadSiteNotice();
 
-    window.addEventListener('nn-member-change', function (e) {
-      if (e && e.detail) handleMemberAuthChange(e.detail);
-    });
     if (window.NNMemberUI && typeof window.NNMemberUI.init === 'function') {
       window.NNMemberUI.init({
         mount: '#memberNavSlot',
         onAuthChange: handleMemberAuthChange
+      });
+    } else {
+      window.addEventListener('nn-member-change', function (e) {
+        if (e && e.detail) handleMemberAuthChange(e.detail);
       });
     }
   }

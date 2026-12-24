@@ -1,5 +1,22 @@
+import { LEVELS, prerequisites, drawResident, drawGraduate, earnedPoints, normalizeCandidate, fillMarks, grade, normalizeResponse, responseCorrect, responseText, questionType } from './exam-engine.mjs';
+import { levelPasswordStatus, publicQuestions, pendingMetadata, publicHistoryResult, loadPrivateExamPool, isCurrentQuestion } from './exam-beta.mjs';
+import { SnapshotCache, errorCode } from './runtime.mjs';
+import { AnalysisBusy } from './analysis-control.mjs';
+import { createMediaPipeline } from './media-pipeline.mjs';
+import {
+  BILI_UA,
+  BILI_ALLOWED_HOSTS,
+  normalizeBiliCover,
+  extractBvidFromUrl,
+  parseUpInput,
+  parseStarSlugsJson,
+  createBiliSyncEngine,
+} from './bili-sync.mjs';
 // 牛牛宇宙 · NIUNIU COSMOS 社区后端模块（PostgreSQL 16 异步连接池 + 本地图片/视频上传托管 + 多水友管理员 RBAC 协作）
 import crypto from 'node:crypto';
+import { readPet, actOnPet, insertSubmission, grantDailyQuizReward } from './qiaoqiao-pet.mjs';
+import { weeklyBallot } from './qiaoqiao-week.mjs';
+import { createGuideHandler, postgresGuides } from './liaoliao-guides.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -251,6 +268,9 @@ export const STAR_BY_ROOM = new Map(STAR_ROSTER.map((s) => [s.room_id, s]));
 
 const MAX_JSON_BODY = 12 * 1024 * 1024; // 12MB（支持最大 8MB 图片 base64 上传）
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 8 * 1024 * 1024; // 流式直写磁盘上限 8MB，避免 base64 展开爆内存
+const MAX_STATIC_UPLOAD_BYTES = 2 * 1024 * 1024;
+const MAX_GIF_UPLOAD_BYTES = 3 * 1024 * 1024;
 const SESSION_TTL_MS = 14 * 24 * 3600 * 1000;
 const MEMBER_SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
 const HUYA_CODE_TTL_MS = 5 * 60 * 1000;
@@ -393,6 +413,77 @@ function safeStr(v, maxLen = 200) {
   return Array.from(String(v == null ? '' : v).trim()).slice(0, maxLen).join('');
 }
 
+export function sanitizeNoticeLink(raw) {
+  const s = safeStr(raw, 120);
+  if (!s) return '';
+  if (/^(#|\/(?!\/)|https?:\/\/)/i.test(s)) return s;
+  return '';
+}
+
+const SITE_NOTICE_TONES = new Set(['info', 'warn', 'alert']);
+export function normalizeSiteNotice(raw) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  const toneRaw = String(obj.tone || '').trim();
+  const tone = SITE_NOTICE_TONES.has(toneRaw) ? toneRaw : 'info';
+  const tag = safeStr(obj.tag, 20) || '全站公告';
+  const text = safeStr(obj.text, 240);
+  const link = sanitizeNoticeLink(obj.link);
+  const link_text = link ? (safeStr(obj.link_text, 24) || '查看详情') : '';
+  const enabled = Boolean(obj.enabled) && Boolean(text);
+  const dismissible = obj.dismissible !== false;
+  const updatedNum = Number(obj.updated_at);
+  const updated_at = Number.isFinite(updatedNum) && updatedNum > 0 ? Math.trunc(updatedNum) : 0;
+  const updated_by = safeStr(obj.updated_by, 32);
+  return { enabled, tone, tag, text, link, link_text, dismissible, updated_at, updated_by };
+}
+
+export function publicSiteNotice(notice) {
+  const n = normalizeSiteNotice(notice);
+  if (!n.enabled || !n.text) return null;
+  return {
+    enabled: true,
+    tone: n.tone,
+    tag: n.tag,
+    text: n.text,
+    link: n.link,
+    link_text: n.link_text,
+    dismissible: n.dismissible,
+    updated_at: n.updated_at,
+  };
+}
+
+async function readResponseBufferBounded(upstream, maxBytes) {
+  const declared = Number(upstream.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try { await upstream.body?.cancel(); } catch {}
+    throw new Error('UPSTREAM_TOO_LARGE');
+  }
+  if (!upstream.body || typeof upstream.body.getReader !== 'function') {
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error('UPSTREAM_TOO_LARGE');
+    return buf;
+  }
+  const reader = upstream.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      total += chunk.length;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch {}
+        throw new Error('UPSTREAM_TOO_LARGE');
+      }
+      chunks.push(chunk);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  return Buffer.concat(chunks, total);
+}
+
 function hashClientIp(ip) {
   return crypto.createHash('sha1').update(String(ip || 'unknown')).digest('hex').slice(0, 12);
 }
@@ -508,12 +599,14 @@ function extractUrlHost(raw) {
   }
 }
 
-function verifySameOriginPost(req, res, sendJson) {
+function verifySameOriginPost(req, res, sendJson, opts = null) {
   const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
   const ct = String(req.headers['content-type'] || '').toLowerCase();
   const origin = String(req.headers.origin || '').trim();
   const referer = String(req.headers.referer || '').trim();
   const hasBody = Number(req.headers['content-length'] || 0) > 0;
+  const allowAudio = Boolean(opts && opts.allowAudioStream);
+  const ctOk = ct.includes('application/json') || (allowAudio && (ct.includes('audio/mpeg') || ct.includes('audio/mp3')));
 
   if (origin) {
     const originHost = extractUrlHost(origin);
@@ -527,32 +620,35 @@ function verifySameOriginPost(req, res, sendJson) {
       sendJson(res, 403, { error: '非法跨站请求' });
       return false;
     }
-  } else if (!ct.includes('application/json')) {
+  } else if (!ctOk) {
     sendJson(res, 403, { error: '非法跨站请求' });
     return false;
   }
 
-  if (hasBody && !ct.includes('application/json')) {
+  if (hasBody && !ctOk) {
     sendJson(res, 403, { error: '非法跨站请求' });
     return false;
   }
   return true;
 }
 
-function readJsonBody(req, maxBytes = MAX_JSON_BODY) {
+function readJsonBody(req, maxBytes = MAX_JSON_BODY, { destroyOnLimit = true } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
     req.on('data', (chunk) => {
+      if (total > maxBytes) return;
       total += chunk.length;
       if (total > maxBytes) {
         reject(new Error('PAYLOAD_TOO_LARGE'));
-        req.destroy();
+        // Opt-in callers drain the remaining bytes so the client can receive 413.
+        if (destroyOnLimit) req.destroy();
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (total > maxBytes) return;
       if (!chunks.length) { resolve({}); return; }
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
@@ -577,11 +673,14 @@ function detectPlatform(urlStr) {
   return 'other';
 }
 
-// 分站预览与正式接口共用账号校验和密码处理，预览数据单独保存。
-export { normalizeMemberUsername, validateMemberPassword, hashPassword, verifyPassword,
-  parseCookies, buildCookie, verifySameOriginPost, readJsonBody };
-
-export async function createCosmosService({ db, dataDir, log, getLiveOverviewToday, getLivePulse, getUserChatCountInRoom, checkRateLimit, getClientIp, onHiddenUidsChange, onPrivacyStateChange }) {
+export async function createCosmosService({ db, dataDir, log, getLiveOverviewToday, getLivePulse, getUserChatCountInRoom, checkRateLimit, checkRateLimitInfo, getClientIp, onHiddenUidsChange, onPrivacyStateChange, biliSyncOptions }) {
+  const rateLimitDetailed = typeof checkRateLimitInfo === 'function'
+    ? checkRateLimitInfo
+    : (key, bucket, maxReq, windowMs) => {
+        const ok = typeof checkRateLimit === 'function' ? Boolean(checkRateLimit(key, bucket, maxReq, windowMs)) : true;
+        return { ok, retryAfterSec: ok ? 0 : Math.ceil(windowMs / 1000), remaining: ok ? 1 : 0 };
+      };
+  const biliEngine = createBiliSyncEngine({ log, ...(biliSyncOptions || {}) });
   const notifyPrivacyChange = (opts = {}) => {
     if (typeof onPrivacyStateChange === 'function') {
       onPrivacyStateChange(opts);
@@ -589,14 +688,73 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       onHiddenUidsChange(opts);
     }
   };
+  // Private to this API instance. Never fall back to the legacy public directory.
+  const quizFile = path.join(dataDir, 'exam-private', 'qiaoqiao-quiz-bank.json');
+  let quizList, quizToday, quizLoading, retryQuizAt = 0;
+  async function readQuizList() {
+    const st = await fs.promises.lstat(quizFile);
+    if (!st.isFile() || st.size > 2 ** 20) throw Error();
+    const { questions } = JSON.parse(await fs.promises.readFile(quizFile, 'utf8'));
+    if (!Array.isArray(questions) || !questions.length || questions.length > 2000 ||
+        new Set(questions.map(q => q.id)).size !== questions.length) throw Error();
+    return questions;
+  }
   const uploadsDir = path.join(dataDir, 'uploads');
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(uploadsDir, { recursive: true });
+  const mediaPipeline = createMediaPipeline({
+    uploadsDir,
+    log,
+    onDerivativeReady: () => {
+      try { invalidateHomeCache(); } catch {}
+    },
+  });
 
   const biliCacheDir = path.join(uploadsDir, 'bili_cache');
   fs.mkdirSync(biliCacheDir, { recursive: true });
+  const MAX_BILI_CACHE_ENTRIES = 4000;
+  const biliCacheFiles = new Map();
+  const biliCoverInFlight = new Map();
+  function rememberBiliCacheFile(key, filename) {
+    if (biliCacheFiles.has(key)) biliCacheFiles.delete(key);
+    biliCacheFiles.set(key, filename);
+    while (biliCacheFiles.size > MAX_BILI_CACHE_ENTRIES) {
+      const oldest = biliCacheFiles.keys().next().value;
+      if (!oldest) break;
+      biliCacheFiles.delete(oldest);
+    }
+  }
+  try {
+    for (const f of fs.readdirSync(biliCacheDir)) {
+      const m = f.match(/^([0-9a-f]{40})\.(webp|jpg|jpeg|png|gif)$/i);
+      if (m) rememberBiliCacheFile(m[1].toLowerCase(), f);
+    }
+  } catch {}
   const ghAvatarDir = path.join(uploadsDir, 'gh_avatars');
   fs.mkdirSync(ghAvatarDir, { recursive: true });
+  const ghAvatarInFlight = new Map();
+  const MAX_GH_AVATAR_FILES = 400;
+  const GH_AVATAR_ALLOWED_HOST = /^(?:github\.com|(?:[a-z0-9-]+\.)*githubusercontent\.com)$/i;
+  let lastGhAvatarPruneAt = 0;
+  function pruneGhAvatarCacheIfNeeded() {
+    const nowMs = Date.now();
+    if (nowMs - lastGhAvatarPruneAt < 5 * 60 * 1000) return;
+    lastGhAvatarPruneAt = nowMs;
+    try {
+      const files = fs.readdirSync(ghAvatarDir)
+        .filter((f) => f.endsWith('.img'))
+        .map((f) => {
+          const fp = path.join(ghAvatarDir, f);
+          try { return { fp, mtimeMs: fs.statSync(fp).mtimeMs }; } catch { return null; }
+        })
+        .filter(Boolean);
+      if (files.length <= MAX_GH_AVATAR_FILES) return;
+      files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      for (const item of files.slice(0, files.length - MAX_GH_AVATAR_FILES)) {
+        try { fs.unlinkSync(item.fp); } catch {}
+      }
+    } catch {}
+  }
 
   // ---------- 开源共建者贡献榜（1 小时缓存 + 站内 GitHub 头像代理） ----------
   const GH_REPO = 'Soonkeira/niuniuweb';
@@ -809,6 +967,37 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       });
   }
 
+  async function fetchGithubAvatarUpstream(login) {
+    let curUrl = `https://github.com/${encodeURIComponent(login)}.png?size=120`;
+    for (let hops = 0; hops <= 2; hops++) {
+      const parsed = new URL(curUrl);
+      if (parsed.protocol !== 'https:' || !GH_AVATAR_ALLOWED_HOST.test(parsed.hostname)) {
+        return null;
+      }
+      const upstream = await fetch(parsed.toString(), {
+        signal: AbortSignal.timeout(8000),
+        redirect: 'manual',
+        headers: { 'User-Agent': 'niuniu-cosmos-avatar' },
+      });
+      if (upstream.status >= 300 && upstream.status < 400) {
+        const loc = upstream.headers.get('location');
+        try { await upstream.body?.cancel(); } catch {}
+        if (!loc || hops === 2) return null;
+        curUrl = new URL(loc, parsed).toString();
+        continue;
+      }
+      if (!upstream.ok) {
+        try { await upstream.body?.cancel(); } catch {}
+        return null;
+      }
+      const buf = await readResponseBufferBounded(upstream, 512 * 1024);
+      const info = detectImageType(buf);
+      if (!info || buf.length <= 100) return null;
+      return { buf, info };
+    }
+    return null;
+  }
+
   async function serveGithubAvatar(req, res, rawLogin) {
     const login = String(rawLogin || '').trim();
     if (!/^[a-zA-Z0-9-]{1,39}$/.test(login)) {
@@ -816,58 +1005,71 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       res.end();
       return;
     }
-    const cacheFile = path.join(ghAvatarDir, `${login.toLowerCase()}.img`);
+    const cacheKey = login.toLowerCase();
+    const cacheFile = path.join(ghAvatarDir, `${cacheKey}.img`);
     try {
       const st = fs.statSync(cacheFile);
       if (st.isFile() && st.size > 100 && (Date.now() - st.mtimeMs) < 3600 * 1000) {
         const buf = fs.readFileSync(cacheFile);
         const info = detectImageType(buf);
-        const etag = `"ghav-${crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12)}"`;
-        res.writeHead(200, {
-          'Content-Type': (info && info.ct) || 'image/png',
-          'Content-Length': buf.length,
-          'ETag': etag,
-          'Cache-Control': 'public, max-age=600, must-revalidate',
-        });
-        res.end(req.method === 'HEAD' ? undefined : buf);
-        return;
+        if (info) {
+          const etag = `"ghav-${crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12)}"`;
+          res.writeHead(200, {
+            'Content-Type': info.ct,
+            'Content-Length': buf.length,
+            'ETag': etag,
+            'Cache-Control': 'public, max-age=600, must-revalidate',
+          });
+          res.end(req.method === 'HEAD' ? undefined : buf);
+          return;
+        }
       }
     } catch {}
 
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
+    if (!checkRateLimit(getClientIp(req), 'gh_avatar', 60, 60 * 1000)) {
+      res.writeHead(429, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+
     try {
-      const upstream = await fetch(`https://github.com/${encodeURIComponent(login)}.png?size=120`, {
-        signal: ctrl.signal,
-        redirect: 'follow',
-        headers: { 'User-Agent': 'niuniu-cosmos-avatar' },
-      });
-      if (!upstream.ok) {
+      let pending = ghAvatarInFlight.get(cacheKey);
+      if (!pending) {
+        pending = fetchGithubAvatarUpstream(login)
+          .then((fetched) => {
+            if (fetched) {
+              try {
+                const tmpPath = `${cacheFile}.${process.pid}.${Date.now()}.tmp`;
+                fs.writeFileSync(tmpPath, fetched.buf);
+                fs.chmodSync(tmpPath, 0o644);
+                fs.renameSync(tmpPath, cacheFile);
+                pruneGhAvatarCacheIfNeeded();
+              } catch {}
+            }
+            return fetched;
+          })
+          .finally(() => {
+            if (ghAvatarInFlight.get(cacheKey) === pending) ghAvatarInFlight.delete(cacheKey);
+          });
+        ghAvatarInFlight.set(cacheKey, pending);
+      }
+      const fetched = await pending;
+      if (!fetched) {
         res.writeHead(302, { Location: '/assets/logo.png', 'Cache-Control': 'no-store' });
         res.end();
         return;
       }
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      const info = detectImageType(buf);
-      if (!info || buf.length > 512 * 1024) {
-        res.writeHead(302, { Location: '/assets/logo.png', 'Cache-Control': 'no-store' });
-        res.end();
-        return;
-      }
-      try { fs.writeFileSync(cacheFile, buf); } catch {}
-      const etag = `"ghav-${crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12)}"`;
+      const etag = `"ghav-${crypto.createHash('sha1').update(fetched.buf).digest('hex').slice(0, 12)}"`;
       res.writeHead(200, {
-        'Content-Type': info.ct,
-        'Content-Length': buf.length,
+        'Content-Type': fetched.info.ct,
+        'Content-Length': fetched.buf.length,
         'ETag': etag,
         'Cache-Control': 'public, max-age=600, must-revalidate',
       });
-      res.end(req.method === 'HEAD' ? undefined : buf);
+      res.end(req.method === 'HEAD' ? undefined : fetched.buf);
     } catch {
       res.writeHead(302, { Location: '/assets/logo.png', 'Cache-Control': 'no-store' });
       res.end();
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -1036,64 +1238,42 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     };
   }
 
-  let policyCache = { val: null, at: 0 };
-  let policyInFlight = null;
+  const privacyCache = new SnapshotCache('privacy', 2);
   async function getRevenuePolicy() {
-    const nowMs = Date.now();
-    if (policyCache.val && (nowMs - policyCache.at) < PRIVACY_CACHE_TTL_MS) {
-      return policyCache.val;
-    }
-    if (!policyInFlight) {
-      policyInFlight = db.qGet("SELECT value FROM meta WHERE key = 'privacy_revenue_policy'")
-        .then((row) => {
-          const val = (row && row.value === 'bound_members') ? 'bound_members' : 'admin_only';
-          policyCache = { val, at: Date.now() };
-          return val;
-        })
-        .catch(() => policyCache.val || 'admin_only')
-        .finally(() => { policyInFlight = null; });
-    }
-    return policyInFlight;
+    return privacyCache.get('policy', PRIVACY_CACHE_TTL_MS, async () => {
+      const row = await db.qGet("SELECT value FROM meta WHERE key = 'privacy_revenue_policy'");
+      return row?.value === 'bound_members' ? 'bound_members' : 'admin_only';
+    }).catch(() => 'admin_only');
   }
 
-  let privacyMapCache = { map: null, at: 0 };
-  let privacyMapInFlight = null;
   async function getMemberPrivacyMap() {
-    const nowMs = Date.now();
-    if (privacyMapCache.map && (nowMs - privacyMapCache.at) < PRIVACY_CACHE_TTL_MS) {
-      return privacyMapCache.map;
-    }
-    if (!privacyMapInFlight) {
-      privacyMapInFlight = db.qAll(
-        `SELECT id, username, display_name, huya_uid, huya_nick, huya_avatar, leaderboard_visibility, profile_public
+    return privacyCache.get('members', PRIVACY_CACHE_TTL_MS, async () => {
+      const rows = await db.qAll(
+        `SELECT id, username, display_name, huya_uid, huya_nick, huya_avatar, leaderboard_visibility, profile_public,
+         COALESCE((SELECT json_agg(json_build_object('item_id',c.item_id,'category',c.category)) FROM member_cosmetics c WHERE c.member_id=member_users.id AND c.equipped=1), '[]'::json) AS cosmetics
          FROM member_users
          WHERE huya_uid IS NOT NULL AND disabled = 0`
-      )
-        .then((rows) => {
-          const map = new Map();
-          for (const r of rows) {
-            if (!r.huya_uid) continue;
-            const uid = String(r.huya_uid);
-            map.set(uid, {
-              id: Number(r.id),
-              username: String(r.username),
-              display_name: String(r.display_name || r.username),
-              huya_uid: uid,
-              huya_nick: String(r.huya_nick || ''),
-              huya_avatar: String(r.huya_avatar || ''),
-              leaderboard_visibility: ['anonymous', 'masked', 'public'].includes(String(r.leaderboard_visibility))
-                ? String(r.leaderboard_visibility)
-                : 'anonymous',
-              profile_public: Number(r.profile_public) === 1,
-            });
-          }
-          privacyMapCache = { map, at: Date.now() };
-          return map;
-        })
-        .catch(() => privacyMapCache.map || new Map())
-        .finally(() => { privacyMapInFlight = null; });
-    }
-    return privacyMapInFlight;
+      );
+      const map = new Map();
+      for (const r of rows) {
+        if (!r.huya_uid) continue;
+        const uid = String(r.huya_uid);
+        map.set(uid, {
+          id: Number(r.id),
+          username: String(r.username),
+          display_name: String(r.display_name || r.username),
+          huya_uid: uid,
+          huya_nick: String(r.huya_nick || ''),
+          huya_avatar: String(r.huya_avatar || ''),
+          leaderboard_visibility: ['anonymous', 'masked', 'public'].includes(String(r.leaderboard_visibility))
+            ? String(r.leaderboard_visibility)
+            : 'anonymous',
+          profile_public: Number(r.profile_public) === 1,
+          cosmetics: Array.isArray(r.cosmetics) ? r.cosmetics : [],
+        });
+      }
+      return map;
+    }).catch(() => new Map());
   }
 
   let replayHmacSecretCache = '';
@@ -1120,9 +1300,26 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
   }
 
   function invalidatePrivacyState(opts = {}) {
-    policyCache = { val: null, at: 0 };
-    privacyMapCache = { map: null, at: 0 };
-    if (opts.clearHome) invalidateHomeCache();
+    // ihu考试排行榜缓存：匿名榜、禁用会员、hidden_uids 等隐私状态变化时同步失效，
+    // 清除在途 single-flight 并递增 epoch，避免旧昵称/记录回填缓存
+    globalThis.__nnQuizTestLbCache?.clear();
+    globalThis.__nnQuizTestLbEpoch = (globalThis.__nnQuizTestLbEpoch || 0) + 1;
+    globalThis.__nnQuizTestLbFlight = null;
+    if (opts.cosmeticsOnly) {
+      privacyCache.delete('members');
+      globalThis.__nnCoinLbCache?.clear();
+      if (opts.clearHome !== false) invalidateHomeCache();
+      notifyPrivacyChange({ cosmeticsOnly: true });
+      return;
+    }
+    globalThis.__nnCoinLbCache?.clear();
+    if (opts.displayUid) {
+      privacyCache.delete('members');
+      invalidateHomeCache(); // Public pulse and support notes contain projected cosmetics.
+    } else {
+      privacyCache.clear();
+      if (opts.clearHome) invalidateHomeCache();
+    }
     notifyPrivacyChange(opts);
   }
 
@@ -1272,8 +1469,15 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     }
     const info = detectImageType(buf);
     if (!info) return { error: '无效的图片文件内容' };
+    if (info.ct === 'image/gif' && buf.length > MAX_GIF_UPLOAD_BYTES) {
+      return { error: '动图 GIF 大小不能超过 3MB' };
+    }
+    if (info.ct !== 'image/gif' && buf.length > MAX_STATIC_UPLOAD_BYTES) {
+      return { error: '静态图片大小不能超过 2MB，请先压缩或通过网页端上传' };
+    }
     const fname = `${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}${info.ext}`;
     fs.writeFileSync(path.join(uploadsDir, fname), buf);
+    mediaPipeline.enqueue(fname);
     return { url: `/uploads/${fname}`, bytes: buf.length, ct: info.ct };
   }
 
@@ -1315,10 +1519,14 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       announcement: row.announcement,
       tags: safeJsonParse(row.tags_json, roster.tags || []),
       schedule: Array.isArray(parsedSchedule) && parsedSchedule.length ? parsedSchedule : defs.schedule,
-      notices: Array.isArray(parsedNotices) && parsedNotices.length ? parsedNotices : defs.notices,
+      notices: Array.isArray(parsedNotices) && parsedNotices.length
+        ? parsedNotices.map((n) => (n && typeof n === 'object' ? { ...n, link: sanitizeNoticeLink(n.link) } : n))
+        : defs.notices,
       persona: Array.isArray(parsedPersona) && parsedPersona.length ? parsedPersona : defs.persona,
       milestones: Array.isArray(parsedMilestones) && parsedMilestones.length ? parsedMilestones : defs.milestones,
       cover_url: customCover || defaultCover,
+      cover_preview_url: mediaPipeline.resolveVariants(customCover || defaultCover).preview_url,
+      cover_thumb_url: mediaPipeline.resolveVariants(customCover || defaultCover).thumb_url,
       default_cover_url: defaultCover,
       has_custom_cover: !!customCover,
       avatar_proxy: `/api/room-avatar/${encodeURIComponent(row.room_id)}`,
@@ -1344,16 +1552,21 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
   }
 
   async function getLiveMap() {
+    let overview;
     try {
-      const ov = await getLiveOverviewToday();
-      const map = new Map();
-      if (ov && Array.isArray(ov.rooms)) {
-        for (const r of ov.rooms) map.set(String(r.room_id), r);
-      }
-      return { overview: ov, byRoom: map };
-    } catch {
-      return { overview: null, byRoom: new Map() };
+      overview = await getLiveOverviewToday();
+    } catch (err) {
+      if (err instanceof AnalysisBusy) throw err;
+      log('[cosmos] overview unavailable code='+errorCode(err));
+      throw new AnalysisBusy('overviewUnavailable');
     }
+    if (!Array.isArray(overview?.rooms)) throw new AnalysisBusy('missingOverview');
+    return { overview, byRoom:new Map(overview.rooms.map(r => [String(r.room_id),r])) };
+  }
+
+  function liveExpiry(entry) {
+    if (!(entry.until > Date.now())) throw new AnalysisBusy('expiredOverview');
+    return entry.until;
   }
 
   async function buildCosmosHome() {
@@ -1389,7 +1602,11 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         ORDER BY created_at DESC LIMIT 9
       `),
       db.qAll(`
-        SELECT id, star_slug, nick, content, pinned, likes, member_verified, created_at
+        SELECT id, star_slug, nick, content, pinned, likes, member_verified, created_at, COALESCE((SELECT json_agg(json_build_object('item_id',c.item_id,'category',c.category))
+            FROM member_cosmetics c JOIN member_users u ON u.id=c.member_id
+            WHERE c.member_id=wall_notes.member_id AND c.equipped=1 AND u.disabled=0
+              AND wall_notes.member_verified=1 AND u.profile_public=1 AND u.leaderboard_visibility='public' AND u.huya_uid IS NOT NULL AND u.huya_uid <> ''
+              AND NOT EXISTS (SELECT 1 FROM hidden_uids h WHERE h.uid=u.huya_uid)), '[]'::json) AS cosmetics
         FROM wall_notes WHERE status = 'approved'
         ORDER BY pinned DESC, created_at DESC LIMIT 12
       `),
@@ -1428,10 +1645,21 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       const c = perStarCount.get(r.star_slug) || 0;
       if (c >= 6) continue;
       perStarCount.set(r.star_slug, c + 1);
-      latestClips.push({ ...r, star: starNameMap.get(r.star_slug) || null });
+      const resolvedCover = resolveClipCoverUrl(r.cover_url);
+      const coverVar = mediaPipeline.resolveVariants(resolvedCover);
+      latestClips.push({
+        ...r,
+        cover_url: resolvedCover,
+        cover_preview_url: coverVar.preview_url,
+        cover_thumb_url: coverVar.thumb_url,
+        star: starNameMap.get(r.star_slug) || null,
+      });
     }
 
-    const latestGallery = latestGalleryRaw.map((r) => ({ ...r, star: starNameMap.get(r.star_slug) || null }));
+    const latestGallery = latestGalleryRaw.map((r) => ({
+      ...mediaPipeline.attachGalleryVariants(r),
+      star: starNameMap.get(r.star_slug) || null,
+    }));
     const latestNotes = latestNotesRaw.map((r) => ({ ...r, star: starNameMap.get(r.star_slug) || null }));
 
     const T = (overview && overview.totals) || {};
@@ -1518,14 +1746,16 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       };
     };
 
-    const [contributors, siteStats] = await Promise.all([
+    const [contributors, siteStats, siteNotice] = await Promise.all([
       buildContributorsList(stars),
       getSiteVisitStats(),
+      getSiteNotice(),
     ]);
 
-    return {
-      generated_at: Date.now(),
+    const home = {
+      generated_at: overview?.generated_at ?? Date.now(),
       site_stats: siteStats,
+      site_notice: publicSiteNotice(siteNotice),
       telemetry: {
         live_seconds: Number(T.live_seconds) || 0,
         chats: Number(T.chats) || 0,
@@ -1554,6 +1784,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         notes: latestNotes,
       },
     };
+    return { payload:JSON.stringify(home), until:overview.validUntil };
   }
 
   async function buildStarDetail(slug) {
@@ -1561,7 +1792,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     const row = await db.qGet('SELECT * FROM star_profiles WHERE slug = ?', cleanSlug);
     if (!row) return null;
 
-    const [{ byRoom }, memes, clips, gallery, rawNotes, allStarsRaw] = await Promise.all([
+    const [{ byRoom, overview }, memes, clips, gallery, rawNotes, allStarsRaw] = await Promise.all([
       getLiveMap(),
       db.qAll(`
         SELECT id, term, meaning, category, example, author_nick, member_verified, created_at
@@ -1580,7 +1811,11 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         ORDER BY created_at DESC LIMIT 120
       `, cleanSlug),
       db.qAll(`
-        SELECT id, nick, content, pinned, likes, member_verified, created_at
+        SELECT id, nick, content, pinned, likes, member_verified, created_at, COALESCE((SELECT json_agg(json_build_object('item_id',c.item_id,'category',c.category))
+            FROM member_cosmetics c JOIN member_users u ON u.id=c.member_id
+            WHERE c.member_id=wall_notes.member_id AND c.equipped=1 AND u.disabled=0
+              AND wall_notes.member_verified=1 AND u.profile_public=1 AND u.leaderboard_visibility='public' AND u.huya_uid IS NOT NULL AND u.huya_uid <> ''
+              AND NOT EXISTS (SELECT 1 FROM hidden_uids h WHERE h.uid=u.huya_uid)), '[]'::json) AS cosmetics
         FROM wall_notes WHERE star_slug = ? AND status = 'approved'
         ORDER BY pinned DESC, created_at DESC LIMIT 100
       `, cleanSlug),
@@ -1600,22 +1835,275 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       live_status: (byRoom.get(String(s.room_id)) || {}).live_status || 'OFF',
     }));
 
-    return {
+    const galleryWithVariants = gallery.map((g) => mediaPipeline.attachGalleryVariants(g));
+    const detail = {
       star,
       memes,
-      clips,
-      wallpapers: gallery.filter((g) => g.kind === 'wallpaper'),
-      stickers: gallery.filter((g) => g.kind === 'sticker'),
-      fanart: gallery.filter((g) => g.kind === 'fanart'),
+      clips: clips.map((c) => {
+        const resolvedCover = resolveClipCoverUrl(c.cover_url);
+        const cv = mediaPipeline.resolveVariants(resolvedCover);
+        return { ...c, cover_url: resolvedCover, cover_preview_url: cv.preview_url, cover_thumb_url: cv.thumb_url };
+      }),
+      wallpapers: galleryWithVariants.filter((g) => g.kind === 'wallpaper'),
+      stickers: galleryWithVariants.filter((g) => g.kind === 'sticker'),
+      fanart: galleryWithVariants.filter((g) => g.kind === 'fanart'),
       notes,
       siblings: allStars,
     };
+    return { detail, until:overview.validUntil };
   }
 
-  // ---------- 静态上传文件出流（支持图片与 MP4/WebM HTTP Range 流式播放） ----------
+  // 流式写入 MP3 至磁盘（仅占几十 KB 缓冲内存，边写边校验魔数与 8MB 上限）
+  function streamUploadedAudio(req, maxBytes = MAX_AUDIO_BYTES) {
+    const fname = `${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}.mp3`;
+    const finalPath = path.join(uploadsDir, fname);
+    const tmpPath = `${finalPath}.tmp`;
+    const contentLen = Number(req.headers['content-length'] || 0);
+    if (contentLen > maxBytes) {
+      req.resume();
+      return Promise.resolve({ error: 'MP3 文件大小不能超过 8MB' });
+    }
+    return new Promise((resolve) => {
+      let bytes = 0;
+      let settled = false;
+      let headerBuf = Buffer.alloc(0);
+      let headerChecked = false;
+      const ws = fs.createWriteStream(tmpPath, { mode: 0o644 });
+      const fail = (msg) => {
+        if (settled) return;
+        settled = true;
+        try { ws.destroy(); } catch {}
+        try { fs.unlinkSync(tmpPath); } catch {}
+        req.resume();
+        resolve({ error: msg });
+      };
+      ws.on('error', () => fail('音频写入磁盘失败'));
+      req.on('error', () => fail('音频上传连接中断'));
+      req.on('data', (chunk) => {
+        if (settled) return;
+        bytes += chunk.length;
+        if (bytes > maxBytes) {
+          fail('MP3 文件大小不能超过 8MB');
+          return;
+        }
+        if (!headerChecked) {
+          headerBuf = headerBuf.length ? Buffer.concat([headerBuf, chunk]) : chunk;
+          if (headerBuf.length >= 3) {
+            const hasId3 = headerBuf[0] === 0x49 && headerBuf[1] === 0x44 && headerBuf[2] === 0x33;
+            const hasFrameSync = headerBuf[0] === 0xff && (headerBuf[1] & 0xe0) === 0xe0;
+            if (!hasId3 && !hasFrameSync) {
+              fail('无效的 MP3 文件内容');
+              return;
+            }
+            headerChecked = true;
+            headerBuf = Buffer.alloc(0);
+          }
+        }
+        if (!ws.write(chunk)) {
+          req.pause();
+          ws.once('drain', () => { if (!settled) req.resume(); });
+        }
+      });
+      req.on('end', () => {
+        if (settled) return;
+        if (!headerChecked || bytes < 128) {
+          fail('MP3 文件为空或格式无效');
+          return;
+        }
+        ws.end(() => {
+          if (settled) return;
+          settled = true;
+          try {
+            fs.chmodSync(tmpPath, 0o644);
+            fs.renameSync(tmpPath, finalPath);
+            resolve({ url: `/uploads/${fname}`, bytes, ct: 'audio/mpeg' });
+          } catch {
+            try { fs.unlinkSync(tmpPath); } catch {}
+            resolve({ error: '保存音频文件失败' });
+          }
+        });
+      });
+    });
+  }
+
+  const songsCache = new Map();
+  function invalidateSongsCache(slug) {
+    if (slug) songsCache.delete(String(slug).toLowerCase());
+    else songsCache.clear();
+  }
+
+  const INTERACTION_STARS = new Set(['kevin']);
+  const INTERACTION_TOTALS_TTL_MS = 15 * 1000;
+  const CLIP_KEY_RE = /^(?:BV[0-9A-Za-z]{8,14}|#[1-9]\d{0,9})$/;
+  const VOTE_KEY_RE = /^(?:meme:[1-9]\d{0,9}|wish:[1-9]\d{0,9}|term:[A-Za-z0-9_-]{1,40}|quote:[A-Za-z0-9_-]{1,40})$/;
+  const VISITOR_COOKIE_NAME = 'nn_vid';
+  const interactionsTotalsCache = new Map();
+  const staticInteractionKeysCache = new Map();
+
+  function invalidateInteractionsCache(slug) {
+    if (slug) interactionsTotalsCache.delete(String(slug).toLowerCase());
+    else interactionsTotalsCache.clear();
+  }
+
+  function getStaticInteractionKeys(slug) {
+    const clean = String(slug || '').toLowerCase();
+    if (staticInteractionKeysCache.has(clean)) return staticInteractionKeysCache.get(clean);
+    const out = { clips: [], votes: [] };
+    const readJson = (file) => {
+      try {
+        const raw = fs.readFileSync(path.join(__cosmosDir, 'stars', clean, 'data', file), 'utf8');
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    };
+    for (const c of readJson('highlights.json')) {
+      const bv = String(c?.bvid || '').trim();
+      if (CLIP_KEY_RE.test(bv)) out.clips.push(bv);
+    }
+    for (const m of readJson('memes.json')) {
+      const id = String(m?.voteId || m?.bvid || '').trim();
+      const key = 'term:' + id;
+      if (VOTE_KEY_RE.test(key)) out.votes.push(key);
+    }
+    for (const q of readJson('quotes.json')) {
+      const id = String(q?.voteId || q?.bvid || '').trim();
+      const key = 'quote:' + id;
+      if (VOTE_KEY_RE.test(key)) out.votes.push(key);
+    }
+    staticInteractionKeysCache.set(clean, out);
+    return out;
+  }
+
+  async function resolveVoter(req, mintIfMissing = false) {
+    const member = await getMemberFromReq(req);
+    if (member && member.id) {
+      return { voterKey: `m:${member.id}`, setCookie: null };
+    }
+    const cookies = parseCookies(req);
+    const existing = String(cookies[VISITOR_COOKIE_NAME] || '').trim();
+    if (/^[a-f0-9]{32}$/.test(existing)) {
+      return { voterKey: `v:${existing}`, setCookie: null };
+    }
+    if (!mintIfMissing) return { voterKey: '', setCookie: null };
+    const token = crypto.randomBytes(16).toString('hex');
+    return {
+      voterKey: `v:${token}`,
+      setCookie: buildCookie(VISITOR_COOKIE_NAME, token, 365 * 24 * 3600, req),
+    };
+  }
+
+  async function getInteractionTotals(slug, dayKey) {
+    const clean = String(slug || '').toLowerCase();
+    const cached = interactionsTotalsCache.get(clean);
+    const now = Date.now();
+    if (cached && cached.dayKey === dayKey && now - cached.at < INTERACTION_TOTALS_TTL_MS) {
+      return cached;
+    }
+    const [checkinRows, clipRows, voteRows] = await Promise.all([
+      db.qAll('SELECT side, COUNT(*)::int AS c FROM star_checkins WHERE star_slug = ? AND day_key = ? GROUP BY side', clean, dayKey),
+      db.qAll('SELECT clip_key, COUNT(*)::int AS c FROM star_clip_likes WHERE star_slug = ? GROUP BY clip_key', clean),
+      db.qAll('SELECT target_key, vote, COUNT(*)::int AS c FROM star_votes WHERE star_slug = ? GROUP BY target_key, vote', clean),
+    ]);
+    const checkin = { love: 0, devil: 0 };
+    for (const r of checkinRows) {
+      if (r.side === 'love') checkin.love = Number(r.c) || 0;
+      else if (r.side === 'devil') checkin.devil = Number(r.c) || 0;
+    }
+    const clips = Object.create(null);
+    for (const r of clipRows) clips[r.clip_key] = Number(r.c) || 0;
+    const votes = Object.create(null);
+    for (const r of voteRows) {
+      if (!votes[r.target_key]) votes[r.target_key] = { up: 0, down: 0 };
+      if (r.vote === 'up') votes[r.target_key].up = Number(r.c) || 0;
+      else if (r.vote === 'down') votes[r.target_key].down = Number(r.c) || 0;
+    }
+    const entry = { dayKey, at: now, checkin, clips, votes };
+    interactionsTotalsCache.set(clean, entry);
+    return entry;
+  }
+
+  async function buildStarInteractions(slug, detail, req) {
+    const clean = String(slug || '').toLowerCase();
+    const dayKey = beijingDayStr(Date.now());
+    const [{ voterKey }, totals] = await Promise.all([
+      resolveVoter(req, false),
+      getInteractionTotals(clean, dayKey),
+    ]);
+    let mySide = null;
+    const myClips = new Set();
+    const myVotes = Object.create(null);
+    if (voterKey) {
+      const [cRow, lRows, vRows] = await Promise.all([
+        db.qGet('SELECT side FROM star_checkins WHERE star_slug = ? AND day_key = ? AND voter_key = ?', clean, dayKey, voterKey),
+        db.qAll('SELECT clip_key FROM star_clip_likes WHERE star_slug = ? AND voter_key = ?', clean, voterKey),
+        db.qAll('SELECT target_key, vote FROM star_votes WHERE star_slug = ? AND voter_key = ?', clean, voterKey),
+      ]);
+      if (cRow && (cRow.side === 'love' || cRow.side === 'devil')) mySide = cRow.side;
+      for (const r of lRows) myClips.add(r.clip_key);
+      for (const r of vRows) {
+        if (r.vote === 'up' || r.vote === 'down') myVotes[r.target_key] = r.vote;
+      }
+    }
+    const staticKeys = getStaticInteractionKeys(clean);
+    const clips = {};
+    const addClip = (k) => {
+      if (!k || !CLIP_KEY_RE.test(k)) return;
+      clips[k] = { likes: Number(totals.clips[k]) || 0, liked: myClips.has(k) };
+    };
+    for (const k of staticKeys.clips) addClip(k);
+    for (const c of (detail?.clips || [])) {
+      const key = (c && typeof c.bvid === 'string' && /^BV[0-9A-Za-z]{8,14}$/.test(c.bvid))
+        ? c.bvid
+        : (Number.isSafeInteger(Number(c?.id)) && Number(c.id) > 0 ? '#' + Number(c.id) : '');
+      addClip(key);
+    }
+    for (const k of Object.keys(totals.clips)) addClip(k);
+
+    const votes = {};
+    const addVote = (k, baseLikes = 0) => {
+      if (!k || !VOTE_KEY_RE.test(k)) return;
+      const vt = totals.votes[k] || { up: 0, down: 0 };
+      votes[k] = {
+        likes: Math.max(0, Number(baseLikes) || 0) + (Number(vt.up) || 0),
+        dislikes: Number(vt.down) || 0,
+        vote: myVotes[k] || null,
+      };
+    };
+    for (const k of staticKeys.votes) addVote(k, 0);
+    for (const m of (detail?.memes || [])) {
+      if (m?.id > 0) addVote(`meme:${Number(m.id)}`, 0);
+    }
+    for (const n of (detail?.notes || [])) {
+      if (n?.id > 0 && String(n.content || '').trim().startsWith('【直播许愿】')) {
+        addVote(`wish:${Number(n.id)}`, Number(n.likes) || 0);
+      }
+    }
+    for (const k of Object.keys(totals.votes)) {
+      if (!Object.prototype.hasOwnProperty.call(votes, k) && !k.startsWith('wish:')) addVote(k, 0);
+    }
+
+    return {
+      checkin: {
+        date: dayKey,
+        love: totals.checkin.love,
+        devil: totals.checkin.devil,
+        side: mySide,
+        writable: true,
+      },
+      clips,
+      clipLikesWritable: true,
+      votes,
+      memeVotesWritable: true,
+      wishVotesWritable: true,
+    };
+  }
+
+  // ---------- 静态上传文件出流（支持图片与 MP3/MP4/WebM HTTP Range 流式播放） ----------
   function serveUpload(req, res, filename) {
     const clean = String(filename || '').trim();
-    if (!/^[a-z0-9_-]+\.(?:png|jpg|gif|webp|mp4|webm)$/i.test(clean)) {
+    if (!/^(?:bili_cache\/[0-9a-f]{40}\.(?:webp|jpg|jpeg|png|gif)|(?:thumbs|previews)\/[a-z0-9_-]+\.webp|[a-z0-9_-]+\.(?:png|jpg|gif|webp|mp3|mp4|webm))$/i.test(clean)) {
       res.writeHead(404, { 'Cache-Control': 'no-store' });
       res.end();
       return;
@@ -1636,15 +2124,17 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     const ctMap = {
       '.png': 'image/png',
       '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
       '.gif': 'image/gif',
       '.webp': 'image/webp',
+      '.mp3': 'audio/mpeg',
       '.mp4': 'video/mp4',
       '.webm': 'video/webm',
     };
     const ct = ctMap[ext] || 'application/octet-stream';
     const total = st.size;
     const rangeHdr = req.headers.range;
-    if (rangeHdr && (ext === '.mp4' || ext === '.webm')) {
+    if (rangeHdr && (ext === '.mp3' || ext === '.mp4' || ext === '.webm')) {
       const m = String(rangeHdr).match(/^bytes=(\d*)-(\d*)$/);
       if (m) {
         const start = m[1] ? parseInt(m[1], 10) : 0;
@@ -1673,63 +2163,44 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     fs.createReadStream(full).pipe(res);
   }
 
-  // ---------- B站切片全自动同步引擎 + SSRF 安全封面代理 ----------
-  const BILI_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-  const BILI_ALLOWED_HOSTS = new Set(['i0.hdslb.com', 'i1.hdslb.com', 'i2.hdslb.com', 'archive.biliimg.com', 's1.hdslb.com', 's2.hdslb.com']);
-  const BILI_CONTEXT_RE = /牛牛|苏弟|苏哥|苏神|danking|蛋神|蛋总|蛋肯|蛋君王|蛋舰长|团播|解说杯|鲤鱼炫|乔乔乔大王|扎啤|电饭煲|豆奶|米崽|护苏宝|冷库冻蛋|自游切片|瓦片君|橙留香|璀璨星光|鸭鸭蛋|库巴亚西|城南一|怪人协会|瓦解说/i;
-  const BILI_BAD_TITLE_RE = /第五人格|金铲铲|云顶之弈|画皮|海克斯|永眠镇|破轮|爱哭鬼|伯千|四抓|三跑|年锦|ivl|ijl|mrc|axiz|狗头|虎牙明凯|集梦1995|下厨记|山歌集|伏特加|花生米别炸|领花生米|超自然|包桑|正恒|嘉映/i;
-  const BILI_VOD_RE = /直播回放|全程录播|弹幕版\]|\[202\d-\d{2}-\d{2}/i;
-
-  const BILI_STAR_RULES = {
-    liaoliao:   { queries: ['牛牛传媒', '无畏契约护苏宝', '自游切片', '冷库冻蛋', '你似那璀璨星光', 'FPS蛋舰长', '了了牛牛', '怪人协会 面试'], match: /(?<![不完死得算疯哭笑跑走])了了/ },
-    liyuxuan:   { queries: ['鲤鱼炫', '牛牛 鲤鱼炫'], match: /鲤鱼炫|炫姐/ },
-    qiaoqiao:   { queries: ['乔乔乔大王', '乔乔 牛牛', '乔乔 虎牙'], match: /乔乔/ },
-    huashengmi: { queries: ['牛牛 花生米', '花生米 虎牙'], match: /花生米/ },
-    xiaowei:    { queries: ['牛牛 小唯', '小唯 虎牙'], match: /小唯/ },
-    bangbang:   { queries: ['牛牛 邦邦', '邦邦 虎牙'], match: /邦邦/ },
-    kevin:      { queries: ['扎啤哥 凯文', '牛牛 凯文'], match: /凯文|扎啤/ },
-    xiaoshuang: { queries: ['牛牛 小爽', '小爽 虎牙', '小爽 跑路'], match: /小爽/ },
-  };
-
-  function stripBiliHtml(str) {
-    return String(str || '')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  function parseBiliDurSec(durStr) {
-    const parts = String(durStr || '').split(':').map((x) => parseInt(x, 10) || 0);
-    if (parts.length === 2) return parts[0] * 60 + parts[1];
-    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-    return 0;
-  }
-
-  function fmtBiliDur(durStr) {
-    const sec = parseBiliDurSec(durStr);
-    if (!sec) return String(durStr || '');
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-
-  function normalizeBiliCover(rawPic) {
-    let u = String(rawPic || '').trim();
-    if (!u) return '';
-    if (u.startsWith('//')) u = 'https:' + u;
-    if (u.startsWith('http://')) u = 'https://' + u.slice(7);
+  // ---------- B站切片定点 UP 主同步引擎 + SSRF 安全封面代理 ----------
+  function biliCacheKeyFromUrl(rawUrl) {
+    let target;
     try {
-      const parsed = new URL(u);
-      if (!BILI_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) return '';
-      return '/api/bili-cover?url=' + encodeURIComponent(u);
+      target = new URL(String(rawUrl || '').trim());
     } catch {
       return '';
     }
+    if ((target.protocol !== 'https:' && target.protocol !== 'http:') || !BILI_ALLOWED_HOSTS.has(target.hostname.toLowerCase())) {
+      return '';
+    }
+    target.search = '';
+    target.hash = '';
+    const baseUrl = target.toString();
+    const fetchUrl = baseUrl.includes('@') ? baseUrl : `${baseUrl}@640w_400h_1c.webp`;
+    return crypto.createHash('sha1').update(fetchUrl).digest('hex');
+  }
+
+  function resolveClipCoverUrl(rawCover) {
+    const s = String(rawCover || '').trim();
+    if (!s.startsWith('/api/bili-cover?')) return s;
+    try {
+      const u = new URL(s, 'http://local');
+      const key = biliCacheKeyFromUrl(u.searchParams.get('url') || '');
+      if (key) {
+        const fname = biliCacheFiles.get(key);
+        if (fname) return `/uploads/bili_cache/${fname}`;
+      }
+    } catch {}
+    return s;
+  }
+
+  function redirectBiliCache(res, filename) {
+    res.writeHead(301, {
+      'Location': `/uploads/bili_cache/${filename}`,
+      'Cache-Control': 'public, max-age=604800, immutable',
+    });
+    res.end();
   }
 
   async function serveBiliCover(req, res, rawUrl) {
@@ -1746,58 +2217,107 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       res.end();
       return;
     }
-    const fetchUrl = target.toString().includes('@') ? target.toString() : `${target.toString()}@640w_400h_1c.webp`;
+    // Strip arbitrary query/hash strings so callers cannot cache-bust disk/RAM with ?x=1..N
+    target.search = '';
+    target.hash = '';
+    const baseUrl = target.toString();
+    const fetchUrl = baseUrl.includes('@') ? baseUrl : `${baseUrl}@640w_400h_1c.webp`;
     const key = crypto.createHash('sha1').update(fetchUrl).digest('hex');
-    const cachedPath = path.join(biliCacheDir, `${key}.img`);
-    try {
-      const st = fs.statSync(cachedPath);
-      if (st.isFile() && st.size > 100) {
-        res.writeHead(200, {
-          'Content-Type': 'image/webp',
-          'Content-Length': st.size,
-          'Cache-Control': 'public, max-age=604800, immutable',
-        });
-        if (req.method === 'HEAD') { res.end(); return; }
-        fs.createReadStream(cachedPath).pipe(res);
-        return;
-      }
-    } catch {}
 
-    async function fetchUpstreamCover(u) {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 10000);
+    const existing = biliCacheFiles.get(key);
+    if (existing) {
+      const existingPath = path.join(biliCacheDir, existing);
       try {
-        return await fetch(u, {
-          signal: ctrl.signal,
-          headers: { 'User-Agent': BILI_UA, 'Referer': 'https://www.bilibili.com/' },
-        });
-      } finally {
-        clearTimeout(timer);
+        const st = fs.statSync(existingPath);
+        if (st.isFile() && st.size > 100) {
+          redirectBiliCache(res, existing);
+          return;
+        }
+        biliCacheFiles.delete(key);
+      } catch {
+        biliCacheFiles.delete(key);
       }
     }
 
+    // 兼容旧版 .img 缓存文件：识别真实图片格式并重命名后交由 Caddy 静态直出
+    const legacyPath = path.join(biliCacheDir, `${key}.img`);
     try {
-      let upstream = await fetchUpstreamCover(fetchUrl);
-      if (!upstream.ok && fetchUrl !== target.toString()) {
-        upstream = await fetchUpstreamCover(target.toString());
+      const st = fs.statSync(legacyPath);
+      if (st.isFile() && st.size > 100) {
+        const buf = fs.readFileSync(legacyPath);
+        const info = detectImageType(buf);
+        if (info) {
+          const filename = `${key}${info.ext}`;
+          const finalPath = path.join(biliCacheDir, filename);
+          fs.renameSync(legacyPath, finalPath);
+          try { fs.chmodSync(finalPath, 0o644); } catch {}
+          rememberBiliCacheFile(key, filename);
+          redirectBiliCache(res, filename);
+          return;
+        }
       }
-      if (!upstream.ok) {
+    } catch {}
+
+    if (!checkRateLimit(getClientIp(req), 'bili_cover', 120, 60 * 1000)) {
+      res.writeHead(429, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+
+    async function fetchUpstreamCover(u) {
+      return await fetch(u, {
+        signal: AbortSignal.timeout(10000),
+        redirect: 'manual',
+        headers: { 'User-Agent': BILI_UA, 'Referer': 'https://www.bilibili.com/' },
+      });
+    }
+
+    try {
+      let pending = biliCoverInFlight.get(key);
+      if (!pending) {
+        pending = (async () => {
+          let upstream = await fetchUpstreamCover(fetchUrl);
+          if (!upstream.ok && fetchUrl !== baseUrl) {
+            try { await upstream.body?.cancel(); } catch {}
+            upstream = await fetchUpstreamCover(baseUrl);
+          }
+          if (!upstream.ok || (upstream.status >= 300 && upstream.status < 400)) {
+            try { await upstream.body?.cancel(); } catch {}
+            return { status: 502 };
+          }
+          const buf = await readResponseBufferBounded(upstream, 3 * 1024 * 1024);
+          const info = detectImageType(buf);
+          if (!info || buf.length <= 100) {
+            return { status: 502 };
+          }
+          const filename = `${key}${info.ext}`;
+          const finalPath = path.join(biliCacheDir, filename);
+          try {
+            const tmpPath = `${finalPath}.${process.pid}.${Date.now()}.tmp`;
+            fs.writeFileSync(tmpPath, buf);
+            fs.chmodSync(tmpPath, 0o644);
+            fs.renameSync(tmpPath, finalPath);
+            rememberBiliCacheFile(key, filename);
+          } catch {}
+          return { status: 200, buf, ct: info.ct };
+        })().finally(() => {
+          if (biliCoverInFlight.get(key) === pending) biliCoverInFlight.delete(key);
+        });
+        biliCoverInFlight.set(key, pending);
+      }
+      const result = await pending;
+      if (!result || result.status !== 200) {
         res.writeHead(502, { 'Cache-Control': 'no-store' });
         res.end();
         return;
       }
-      const ct = upstream.headers.get('content-type') || 'image/webp';
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      if (buf.length > 100 && buf.length < 3 * 1024 * 1024) {
-        try { fs.writeFileSync(cachedPath, buf); } catch {}
-      }
       res.writeHead(200, {
-        'Content-Type': ct,
-        'Content-Length': buf.length,
+        'Content-Type': result.ct,
+        'Content-Length': result.buf.length,
         'Cache-Control': 'public, max-age=604800, immutable',
       });
       if (req.method === 'HEAD') { res.end(); return; }
-      res.end(buf);
+      res.end(result.buf);
     } catch {
       res.writeHead(504, { 'Cache-Control': 'no-store' });
       res.end();
@@ -1843,140 +2363,31 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     } catch {}
   }
 
-  async function syncBiliClips(targetSlug = '', trigger = 'auto') {
+  async function syncBiliClips(targetOrOpts = '', trigger = 'auto') {
     if (biliSyncRunning) return { ok: false, error: '同步正在进行中，请稍候' };
     biliSyncRunning = true;
+    const opts = (targetOrOpts && typeof targetOrOpts === 'object')
+      ? targetOrOpts
+      : { starSlug: String(targetOrOpts || '').trim().toLowerCase() };
     try {
-      const spiRes = await fetch('https://api.bilibili.com/x/frontend/finger/spi', {
-        headers: { 'User-Agent': BILI_UA },
-      });
-      const spiJson = await spiRes.json().catch(() => null);
-      const b3 = spiJson && spiJson.data && spiJson.data.b_3;
-      const b4 = spiJson && spiJson.data && spiJson.data.b_4;
-      if (!b3) return { ok: false, error: '无法初始化 B站公开检索会话' };
-      const cookie = `buvid3=${b3}; buvid4=${b4 || ''}`;
-
-      const slugs = targetSlug && BILI_STAR_RULES[targetSlug] ? [targetSlug] : Object.keys(BILI_STAR_RULES);
-      const queryCache = new Map();
-
-      async function searchBili(kw, order = 'pubdate', page = 1) {
-        const ck = `${kw}|${order}|${page}`;
-        if (queryCache.has(ck)) return queryCache.get(ck);
-        const url = `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(kw)}&order=${order}&page=${page}&page_size=25`;
-        const r = await fetch(url, {
-          headers: { 'User-Agent': BILI_UA, 'Referer': 'https://search.bilibili.com/', 'Cookie': cookie },
-        });
-        const j = await r.json().catch(() => null);
-        const list = (j && j.code === 0 && j.data && Array.isArray(j.data.result)) ? j.data.result : [];
-        queryCache.set(ck, list);
-        await new Promise((res) => setTimeout(res, 220));
-        return list;
-      }
-
-      let added = 0;
-      let updated = 0;
-      const perStar = {};
-
-      // 兼顾「最新发布」与「高播放经典名场面」，并汇总为共享候选池（绕过 B站对“了”字的停用词忽略）
-      const allPool = new Map();
-      const deepKws = new Set(['牛牛传媒', '无畏契约护苏宝', '自游切片', '冷库冻蛋', '你似那璀璨星光', 'FPS蛋舰长']);
-      for (const slug of slugs) {
-        const qList = BILI_STAR_RULES[slug].queries;
-        for (let qi = 0; qi < qList.length; qi++) {
-          const kw = qList[qi];
-          const modes = deepKws.has(kw)
-            ? [['pubdate', 1], ['pubdate', 2], ['click', 1], ['click', 2]]
-            : (qi === 0 ? [['pubdate', 1], ['pubdate', 2], ['click', 1]] : [['pubdate', 1], ['click', 1]]);
-          for (const [ord, pg] of modes) {
-            const items = await searchBili(kw, ord, pg);
-            for (const x of items) {
-              const bvid = String(x.bvid || '').trim();
-              if (bvid && !allPool.has(bvid)) allPool.set(bvid, x);
-            }
-          }
-        }
-      }
-      const poolItems = Array.from(allPool.values());
-
-      for (const slug of slugs) {
-        const rule = BILI_STAR_RULES[slug];
-        const blocked = new Set((await db.qAll('SELECT bvid FROM bili_blocked WHERE star_slug = ?', slug)).map((x) => x.bvid));
-        const byBvid = new Map();
-
-        for (const x of poolItems) {
-          const bvid = String(x.bvid || '').trim();
-          if (!bvid || blocked.has(bvid) || byBvid.has(bvid)) continue;
-          const title = stripBiliHtml(x.title);
-          const rawDesc = stripBiliHtml(x.description);
-          const author = stripBiliHtml(x.author);
-          const tag = stripBiliHtml(x.tag);
-          const hay = `${title} ${rawDesc} ${author} ${tag}`;
-          if (!rule.match.test(`${title} ${rawDesc}`)) continue;
-          if (!BILI_CONTEXT_RE.test(hay) || BILI_BAD_TITLE_RE.test(`${title} ${author}`)) continue;
-          const durSec = parseBiliDurSec(x.duration);
-          if (durSec > 40 * 60 || BILI_VOD_RE.test(title)) continue;
-          const cover = normalizeBiliCover(x.pic);
-          if (!cover) continue;
-          const cleanDesc = (rawDesc && rawDesc !== '-' && rawDesc.toLowerCase() !== 'none')
-            ? rawDesc.slice(0, 140)
-            : `UP主 ${author} 分享的 B站精选切片${tag ? ' · ' + tag.split(',').slice(0, 3).join(' / ') : ''}`;
-          byBvid.set(bvid, {
-            bvid,
-            title: title.slice(0, 88),
-            description: cleanDesc,
-            url: `https://www.bilibili.com/video/${bvid}`,
-            cover_url: cover,
-            duration: fmtBiliDur(x.duration),
-            tags: tag.split(',').filter(Boolean).slice(0, 4).join(','),
-            author_nick: author.slice(0, 28) || 'B站UP主',
-            play_count: Number(x.play) || 0,
-            pub_ts: (Number(x.pubdate) || 0) * 1000,
-          });
-        }
-
-        const picked = Array.from(byBvid.values())
-          .sort((a, b) => (b.pub_ts - a.pub_ts) || (b.play_count - a.play_count))
-          .slice(0, 60);
-
-        let starAdded = 0;
-        for (const c of picked) {
-          const exists = await db.qGet('SELECT id FROM clips WHERE star_slug = ? AND bvid = ?', slug, c.bvid);
-          if (exists) {
-            await db.qRun(`
-              UPDATE clips SET title = ?, description = ?, cover_url = ?, duration = ?, tags = ?, author_nick = ?, play_count = ?, pub_ts = ?
-              WHERE id = ?
-            `, c.title, c.description, c.cover_url, c.duration, c.tags, c.author_nick, c.play_count, c.pub_ts, exists.id);
-            updated++;
-          } else {
-            await db.qRun(`
-              INSERT INTO clips (star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick, status, bvid, description, play_count, pub_ts, source, created_at)
-              VALUES (?, ?, 'bilibili', ?, ?, ?, ?, 0, ?, 'approved', ?, ?, ?, ?, 'bili_auto', ?)
-            `, slug, c.title, c.url, c.cover_url, c.duration, c.tags, c.author_nick, c.bvid, c.description, c.play_count, c.pub_ts, c.pub_ts || Date.now());
-            added++;
-            starAdded++;
-          }
-        }
-        perStar[slug] = { matched: picked.length, added: starAdded };
-      }
-
-      lastBiliSyncAt = Date.now();
-      invalidateHomeCache();
-      await recordBiliSyncRun({
-        at: lastBiliSyncAt,
+      const result = await biliEngine.syncWatchUps({
+        db,
+        upId: Number(opts.upId) || 0,
+        starSlug: String(opts.starSlug || '').trim().toLowerCase(),
         trigger,
-        target: targetSlug || 'all',
-        ok: true,
-        added,
-        updated,
+        invalidateHomeCache,
+        recordBiliSyncRun,
       });
-      if (log) log(`[bili-sync] trigger=${trigger} target=${targetSlug || 'all'} added=${added} updated=${updated}`);
-      return { ok: true, added, updated, per_star: perStar, synced_at: lastBiliSyncAt };
+      if (result.ok) {
+        lastBiliSyncAt = result.synced_at || Date.now();
+      }
+      return result;
     } catch (e) {
       const errMsg = String(e && e.message || e);
       await recordBiliSyncRun({
         at: Date.now(),
         trigger,
-        target: targetSlug || 'all',
+        target: opts.upId ? `up:${opts.upId}` : (opts.starSlug || 'all'),
         ok: false,
         added: 0,
         updated: 0,
@@ -1989,41 +2400,59 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     }
   }
 
-  // 启动 10 秒后检查数据库持久化记录：若空库或距上次同步已满 2 小时则自动补扫，不再因重启重置倒计时
+  // 启动 10 秒后检查数据库持久化记录：仅当配置了启用的定点 UP 主且距上次同步已满 2 小时时自动补扫
   const biliBootTimer = setTimeout(async () => {
     try {
-      const [cntRow, meta] = await Promise.all([
-        db.qGet("SELECT COUNT(*) AS c FROM clips WHERE source = 'bili_auto' AND status = 'approved'"),
+      const [upCntRow, meta] = await Promise.all([
+        db.qGet('SELECT COUNT(*) AS c FROM bili_watch_ups WHERE enabled = 1').catch(() => ({ c: 0 })),
         getBiliSyncMeta(),
       ]);
-      const cnt = Number(cntRow && cntRow.c) || 0;
+      const upCnt = Number(upCntRow && upCntRow.c) || 0;
+      if (upCnt <= 0) return;
       const elapsed = Date.now() - (Number(meta.last_sync_at) || 0);
-      if (cnt < 6 || !meta.last_sync_at || elapsed >= BILI_SYNC_INTERVAL_MS) {
-        await syncBiliClips('', 'boot');
+      if (!meta.last_sync_at || elapsed >= BILI_SYNC_INTERVAL_MS) {
+        await syncBiliClips({}, 'boot');
       }
     } catch {}
   }, 10000);
-  const biliSyncTimer = setInterval(() => { syncBiliClips('', 'auto'); }, BILI_SYNC_INTERVAL_MS);
+  const biliSyncTimer = setInterval(() => { syncBiliClips({}, 'auto'); }, BILI_SYNC_INTERVAL_MS);
 
-  // 定期清理孤儿上传文件（数据库不再引用且超过 1 小时的 /uploads/* 文件）
+  // 定期清理孤儿上传文件（数据库不再引用且超过宽限期的 /uploads/* 文件及 /uploads/bili_cache/* 封面缓存）
   async function cleanupOrphanUploads(minAgeMs = 3600 * 1000) {
     let files = [];
-    try { files = fs.readdirSync(uploadsDir); } catch { return { scanned: 0, removed: 0, freed_bytes: 0 }; }
-    const [pRows, cRows, gRows, ctRows] = await Promise.all([
+    try { files = fs.readdirSync(uploadsDir); } catch { return { scanned: 0, removed: 0, freed_bytes: 0, bili_cache_removed: 0 }; }
+    const [pRows, cRows, gRows, ctRows, songRows, upRows] = await Promise.all([
       db.qAll("SELECT cover_url FROM star_profiles WHERE cover_url LIKE '/uploads/%'"),
-      db.qAll("SELECT cover_url, url FROM clips WHERE cover_url LIKE '/uploads/%' OR url LIKE '/uploads/%'"),
+      db.qAll("SELECT cover_url, url FROM clips WHERE cover_url <> '' OR url LIKE '/uploads/%'"),
       db.qAll("SELECT image_url FROM gallery_items WHERE image_url LIKE '/uploads/%'"),
       db.qAll("SELECT avatar_url FROM community_contributors WHERE avatar_url LIKE '/uploads/%'").catch(() => []),
+      db.qAll("SELECT audio_url FROM daily_songs WHERE audio_url LIKE '/uploads/%'").catch(() => []),
+      db.qAll("SELECT face_url FROM bili_watch_ups WHERE face_url <> ''").catch(() => []),
     ]);
     const used = new Set();
+    const usedBiliKeys = new Set();
     const mark = (u) => {
       const s = String(u || '').trim();
-      if (s.startsWith('/uploads/')) used.add(path.basename(s.split('?')[0]));
+      if (s.startsWith('/uploads/bili_cache/')) {
+        const base = path.basename(s.split('?')[0]);
+        const m = base.match(/^([0-9a-f]{40})\./i);
+        if (m) usedBiliKeys.add(m[1].toLowerCase());
+      } else if (s.startsWith('/uploads/')) {
+        used.add(path.basename(s.split('?')[0]));
+      } else if (s.startsWith('/api/bili-cover?')) {
+        try {
+          const parsed = new URL(s, 'http://local');
+          const key = biliCacheKeyFromUrl(parsed.searchParams.get('url') || '');
+          if (key) usedBiliKeys.add(key);
+        } catch {}
+      }
     };
     for (const r of pRows) mark(r.cover_url);
     for (const r of cRows) { mark(r.cover_url); mark(r.url); }
     for (const r of gRows) mark(r.image_url);
     for (const r of ctRows) mark(r.avatar_url);
+    for (const r of songRows) mark(r.audio_url);
+    for (const r of upRows) mark(r.face_url);
 
     const nowMs = Date.now();
     let removed = 0;
@@ -2040,7 +2469,34 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         freedBytes += st.size;
       } catch {}
     }
-    return { scanned: files.length, removed, freed_bytes: freedBytes };
+    const derivClean = mediaPipeline.cleanupOrphanDerivatives(used, minAgeMs);
+    removed += derivClean.removed;
+    freedBytes += derivClean.freed_bytes;
+
+    // 同步回收 uploads/bili_cache 中已无任何切片或白名单 UP 主引用的旧封面缓存（至少 24h 宽限，手工触发时沿用 minAgeMs）
+    const biliMinAgeMs = Math.max(minAgeMs, 5 * 60 * 1000);
+    let biliCacheRemoved = 0;
+    try {
+      for (const name of fs.readdirSync(biliCacheDir)) {
+        const m = name.match(/^([0-9a-f]{40})\.(webp|jpg|jpeg|png|gif|img)$/i);
+        if (!m) continue;
+        const key = m[1].toLowerCase();
+        if (usedBiliKeys.has(key)) continue;
+        const fp = path.join(biliCacheDir, name);
+        try {
+          const st = fs.statSync(fp);
+          if (!st.isFile()) continue;
+          if (nowMs - st.mtimeMs < biliMinAgeMs) continue;
+          fs.unlinkSync(fp);
+          biliCacheFiles.delete(key);
+          biliCacheRemoved++;
+          removed++;
+          freedBytes += st.size;
+        } catch {}
+      }
+    } catch {}
+
+    return { scanned: files.length, removed, freed_bytes: freedBytes, bili_cache_removed: biliCacheRemoved };
   }
   const orphanCleanTimer = setInterval(() => {
     cleanupOrphanUploads().catch(() => {});
@@ -2108,9 +2564,14 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     const dKey = `${day}:${vHash}`;
     const prev = visitDebounce.get(dKey) || 0;
     if (nowMs - prev < 30 * 60 * 1000) return;
-    if (visitDebounce.size > 12000) {
+    if (visitDebounce.size >= 12000) {
       for (const [k, ts] of visitDebounce.entries()) {
         if (!k.startsWith(day + ':') || nowMs - ts > 30 * 60 * 1000) visitDebounce.delete(k);
+      }
+      while (visitDebounce.size >= 12000) {
+        const oldest = visitDebounce.keys().next().value;
+        if (!oldest) break;
+        visitDebounce.delete(oldest);
       }
     }
     visitDebounce.set(dKey, nowMs);
@@ -2137,10 +2598,6 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         if (rTot && rTot.is_new) siteVisitCache.total_uv += 1;
         if (rDay && rDay.is_new_today) siteVisitCache.today_uv += 1;
         siteVisitCache.total_pv += 1;
-      }
-      if ((rTot && rTot.is_new) || (rDay && rDay.is_new_today)) {
-        // 新访客到来时顺手触发一次静默刷新，让后续请求很快看到最新数字
-        homeCacheAt = 0;
       }
     } catch {}
   }
@@ -2203,6 +2660,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     const total = Number(totRow && totRow.c) || 0;
     const items = rows.map((r) => ({
       ...r,
+      cover_url: resolveClipCoverUrl(r.cover_url),
       play_count: Number(r.play_count) || 0,
       pub_ts: Number(r.pub_ts) || 0,
       created_at: Number(r.created_at) || 0,
@@ -2219,13 +2677,57 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     };
   }
 
-  let homeCacheStr = '';
-  let homeCacheAt = 0;
-  let homeInFlight = null;
-  function invalidateHomeCache() { homeCacheStr = ''; homeCacheAt = 0; }
+  const homeCache = new SnapshotCache('home',1,3000);
+  const starCache = new SnapshotCache('star',16,3000);
+  const siteNoticeCache = new SnapshotCache('site_notice',1,3000);
+  async function getSiteNotice() {
+    try {
+      return await siteNoticeCache.get('current', 15000, async () => {
+        const row = await db.qGet("SELECT value FROM meta WHERE key = 'site_notice'");
+        const parsed = row && row.value ? safeJsonParse(row.value, null) : null;
+        return normalizeSiteNotice(parsed);
+      });
+    } catch {
+      return normalizeSiteNotice(null);
+    }
+  }
+  function invalidateHomeCache() {
+    homeCache.clear();
+    starCache.clear(); // sibling navigation also uses the roster
+    siteNoticeCache.clear();
+  }
+
+  // 小课堂首次访问时建表并种子初始化。并发请求共享同一次初始化，失败后可重试。
+  let guideHandler;
+  function getGuideHandler() {
+    guideHandler ??= postgresGuides(db)
+      .then(store => createGuideHandler(store, { getAdminFromReq, getMemberFromReq, verifySameOriginPost, readJsonBody, checkSubmissionSafety }))
+      .catch(err => { guideHandler = undefined; throw err; });
+    return guideHandler;
+  }
 
   // ---------- HTTP 路由分发（返回 true 表示已处理） ----------
   async function handleRequest(req, res, url, pathname, sendJson) {
+    if (pathname === '/api/liaoliao/guides') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      const reqIp = getClientIp(req);
+      const write = req.method === 'POST';
+      if (write) {
+        const { ban } = await checkIpBanned(reqIp);
+        if (ban) {
+          sendJson(res, 403, { error: '当前网络已被临时限制投稿，请稍后再试' });
+          return true;
+        }
+      }
+      if (!checkRateLimit(reqIp, write ? 'liaoliao_guides_write' : 'liaoliao_guides_read', write ? 60 : 180, 60000)) {
+        sendJson(res, 429, { error: '操作太频繁，请稍后再试' });
+        return true;
+      }
+      const handleGuides = await getGuideHandler();
+      await handleGuides(req, res, sendJson);
+      return true;
+    }
+
     if (pathname === '/api/bili-cover') {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendJson(res, 405, { error: 'method not allowed' });
@@ -2263,13 +2765,1300 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       return false;
     }
 
-    if (req.method === 'POST' && (pathname.startsWith('/api/member/') || pathname.startsWith('/api/admin/'))) {
-      if (!verifySameOriginPost(req, res, sendJson)) return true;
+    if (pathname.startsWith('/api/member/') || pathname.startsWith('/api/admin/')) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    }
+
+    if ((req.method === 'POST' || req.method === 'DELETE') && (pathname.startsWith('/api/member/') || pathname.startsWith('/api/admin/'))) {
+      const allowAudioStream = req.method === 'POST' && /^\/api\/admin\/star\/[a-z0-9_-]+\/songs$/i.test(pathname);
+      if (!verifySameOriginPost(req, res, sendJson, { allowAudioStream })) return true;
+    }
+
+    const songsPublic = pathname.match(/^\/api\/cosmos\/star\/([a-z0-9_-]+)\/songs$/i);
+    if (songsPublic && req.method === 'GET') {
+      const slug = songsPublic[1].toLowerCase();
+      if (!STAR_BY_SLUG.has(slug)) { sendJson(res, 404, { error: 'star not found' }); return true; }
+      const cached = songsCache.get(slug);
+      if (cached) {
+        sendJson(res, 200, cached);
+        return true;
+      }
+      const songs = await db.qAll(`
+        SELECT id, title, artist, display_date AS date, audio_url, active, created_at, updated_at
+        FROM daily_songs WHERE star_slug = ? ORDER BY active DESC, created_at DESC LIMIT 50
+      `, slug);
+      const active = songs.find((s) => Number(s.active) === 1) || songs[0] || null;
+      const payload = { songs, active_id: active ? Number(active.id) : '' };
+      songsCache.set(slug, payload);
+      sendJson(res, 200, payload);
+      return true;
     }
 
     const ip = getClientIp(req);
 
     try {
+    // 答题者身份：登录用户用 member:id，游客用 cookie 里的 guest id（旧 /api/member/daily-quiz/* 已下线）
+    async function getQuizActor() {
+      const member = await getMemberFromReq(req);
+      if (member) {
+        return { actorKey: 'm:' + member.id, memberId: member.id, loggedIn: true, setCookie: null };
+      }
+      const cookies = parseCookies(req);
+      let gid = String(cookies.nn_quiz_gid || '').trim();
+      if (!/^[0-9a-f-]{16,64}$/i.test(gid)) {
+        gid = crypto.randomUUID();
+      }
+      return {
+        actorKey: 'g:' + gid,
+        memberId: null,
+        loggedIn: false,
+        setCookie: buildCookie('nn_quiz_gid', gid, 365 * 24 * 3600, req),
+      };
+    }
+
+    if (pathname.startsWith('/api/member/daily-quiz/')) {
+      sendJson(res, 410, { error: '旧版每日一考接口已下线，请刷新页面使用新版答题' });
+      return true;
+    }
+
+    // ===== 你就不会（每日一考）：每天 0 点换题、全员同题；会员每天首次答对 +10 虎粮 =====
+    // 每 len 天为一轮：用轮次号做种子做 Fisher-Yates 洗牌，轮内每天按顺序取一题；
+    // 一轮内每题恰好一次、相邻两天不重复（含两轮交界处）。
+    function qiaoQuizShuffle(cycle, len) {
+      let s = (Math.imul(cycle, 0x9E3779B1) + 0x85EBCA6B) >>> 0;
+      const rand = () => {
+        s = (s + 0x6D2B79F5) | 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      const order = Array.from({ length: len }, (_, i) => i);
+      for (let i = len - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+      }
+      return order;
+    }
+    function qiaoQuizCycleOrder(cycle, len) {
+      if (len <= 1) return [0];
+      if (len === 2) return [0, 1];
+      const order = qiaoQuizShuffle(cycle, len);
+      const prevLast = qiaoQuizShuffle(cycle - 1, len)[len - 1];
+      if (order[0] === prevLast) {
+        const tmp = order[0]; order[0] = order[1]; order[1] = tmp;
+      }
+      return order;
+    }
+    function qiaoQuizDailyIndex(dayKey, len) {
+      if (!len || len < 1) return 0;
+      const parts = String(dayKey).split('-').map(Number);
+      const dayNum = Math.floor(Date.UTC(parts[0], parts[1] - 1, parts[2]) / 86400000);
+      const cycle = Math.floor(dayNum / len);
+      const pos = dayNum - cycle * len;
+      return qiaoQuizCycleOrder(cycle, len)[pos];
+    }
+    async function qiaoQuizDailyQuestion(dayKey) {
+      if (quizToday?.day_key === dayKey) return quizToday;
+      if (Date.now() < retryQuizAt) return null;
+      try {
+        if (!quizList) {
+          quizLoading ??= readQuizList().finally(() => { quizLoading = null; });
+          quizList = await quizLoading;
+        }
+        const raw = quizList[qiaoQuizDailyIndex(dayKey, quizList.length)];
+        const { id, type, question, hint, topic } = raw;
+        const text = v => typeof v === 'string' && !!v.trim();
+        if (!text(id) || !text(question) || !['single','multiple','number','english','word'].includes(type)) throw Error();
+        const visible = { id, type, question };
+        if (text(hint)) visible.hint = hint;
+        if (text(topic)) visible.topic = topic;
+        if (type === 'single' || type === 'multiple') {
+          const keys = [...'ABCD'].filter(k => text(raw.options?.[k]));
+          if (keys.length < 2 || !text(raw.answer) || ![...raw.answer].every(k => keys.includes(k)) ||
+              (type === 'single' && raw.answer.length !== 1)) throw Error();
+          visible.options = Object.fromEntries(keys.map(k => [k, raw.options[k]]));
+        } else {
+          if (!text(raw.answer_text)) throw Error();
+          if (type !== 'word' && raw.choices != null) {
+            if (!Array.isArray(raw.choices) || !raw.choices.every(text)) throw Error();
+            visible.choices = raw.choices;
+          }
+        }
+        quizToday = { day_key: dayKey, raw, visible };
+        return quizToday;
+      } catch {
+        quizList = null;
+        retryQuizAt = Date.now() + 30000;
+        return null;
+      }
+    }
+    if (pathname === '/api/member/quiz-question' && req.method === 'GET') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!checkRateLimit(ip, 'qiao_quiz_question', 60, 60000)) {
+        sendJson(res, 429, { error: '访问过于频繁，请稍后再试' });
+        return true;
+      }
+      const dayKey = beijingDayStr();
+      const today = await qiaoQuizDailyQuestion(dayKey);
+      if (!today) {
+        sendJson(res, 503, { error: '题库暂不可用，请稍后再试' });
+        return true;
+      }
+      const actor = await getQuizActor();
+      const payload = { day_key: today.day_key, question: today.visible, logged_in: actor.loggedIn };
+      // 仅登录会员：今天已作答时附带已答状态与正确答案，前端据此锁定并只展示正确答案（刷新/重进同样锁定）。
+      // 游客不返回任何答案信息，避免先用游客身份套出答案再登录刷分。
+      if (actor.loggedIn) {
+        const row = await db.qGet(
+          'SELECT correct, selected FROM member_daily_quiz_answers WHERE actor_key = ? AND day_key = ?',
+          actor.actorKey, dayKey
+        );
+        if (row) {
+          payload.answered = true;
+          payload.correct = Number(row.correct) === 1;
+          payload.selected = String(row.selected || '');
+          payload.correct_answer = String(today.raw.answer || today.raw.answer_text || '');
+          payload.correct_text = qiaoQuizCorrectText(today.raw);
+        }
+      }
+      sendJson(res, 200, payload, actor.setCookie ? { 'Set-Cookie': actor.setCookie } : null);
+      return true;
+    }
+    function qiaoQuizJudge(q, answer) {
+      const type = q.type || 'single';
+      if (type === 'single') return String(answer).trim().toUpperCase() === String(q.answer || '').toUpperCase();
+      if (type === 'multiple') {
+        const picked = [...String(answer).toUpperCase()].filter((c) => c >= 'A' && c <= 'Z').sort().join('');
+        const right = [...String(q.answer || '').toUpperCase()].filter((c) => c >= 'A' && c <= 'Z').sort().join('');
+        return Boolean(right) && picked === right;
+      }
+      const norm = (v) => String(v ?? '').toLowerCase().replace(/[\s.,，。、\/\\\-年月份日]/g, '');
+      return Boolean(norm(answer)) && norm(answer) === norm(q.answer_text);
+    }
+    // 正确答案的可读文本：选择题给出「A. 选项 / B. 选项」，其他题型直接返回标准答案文本（仅发给已作答的登录会员）
+    function qiaoQuizCorrectText(q) {
+      if (q.options && (q.type === 'single' || q.type === 'multiple')) {
+        return [...String(q.answer || '').toUpperCase()]
+          .filter((k) => q.options[k])
+          .map((k) => k + '. ' + q.options[k])
+          .join(' / ');
+      }
+      return String(q.answer_text ?? '');
+    }
+
+    // ===== ihu考试（乔乔题库全题测试）：服务端出题、判题、计时与上榜 =====
+    // 仅登录会员可参加（游客调用 start/answer/end 直接 401，不写库）；题库与每日一考共用同一份服务端私有文件
+    // （DATA_DIR/exam-private/qiaoqiao-quiz-bank.json），只取其中单选/多选题组卷，并排除该日每日一考题目，
+    // 避免会员通过重开考试套取当日每日一考答案。
+    // 题目顺序与每题的选项打乱都由本轮 seed 在服务端派生，答案、原始选项键映射、判题与计时都不下发、不信任客户端。
+    const QUIZ_TEST_ROUND_TTL_MS = 6 * 60 * 60 * 1000;
+    const QUIZ_TEST_CHOICE_TYPES = new Set(['single', 'multiple']);
+    const QUIZ_TEST_LB_TTL_MS = 10 * 1000;
+    const QUIZ_TEST_LB_LIMIT = 20;
+    function qiaoQuizTestOptionKeys(raw) {
+      if (!raw || !QUIZ_TEST_CHOICE_TYPES.has(raw.type) || typeof raw.question !== 'string' || !raw.question.trim()) return null;
+      const keys = [...'ABCD'].filter((k) => typeof raw.options?.[k] === 'string' && raw.options[k].trim());
+      if (keys.length < 2) return null;
+      const ans = String(raw.answer || '').toUpperCase();
+      if (!ans || new Set(ans).size !== ans.length || ![...ans].every((k) => keys.includes(k))) return null;
+      if (raw.type === 'single' && ans.length !== 1) return null;
+      return keys;
+    }
+    async function qiaoQuizTestBank() {
+      if (Date.now() < retryQuizAt) return null;
+      try {
+        if (!quizList) {
+          quizLoading ??= readQuizList().finally(() => { quizLoading = null; });
+          quizList = await quizLoading;
+        }
+        const list = quizList.filter((q) => qiaoQuizTestOptionKeys(q));
+        return list.length ? list : null;
+      } catch {
+        quizList = null;
+        retryQuizAt = Date.now() + 30000;
+        return null;
+      }
+    }
+    // 某日 ihu 考试可用题库：全部合法选择题，但排除该日每日一考题目（避免套取当日每日一考答案）
+    // 直接按 qiaoQuizDailyIndex 计算排除题 ID，不覆写全局每日一考缓存 quizToday
+    async function qiaoQuizTestExamBank(dayKey) {
+      const bank = await qiaoQuizTestBank();
+      if (!bank || !quizList?.length) return bank;
+      const excludeId = quizList[qiaoQuizDailyIndex(dayKey, quizList.length)]?.id;
+      if (!excludeId) return bank;
+      const list = bank.filter((q) => q.id !== excludeId);
+      return list.length ? list : bank;
+    }
+    // 仅登录会员可参加：游客直接 401，不创建回合、不写库、不下发答案
+    function qiaoQuizTestLoginRequired(actor, res, headers) {
+      if (actor.loggedIn) return false;
+      sendJson(res, 401, { error: '请先登录水友账号后再参加 ihu 考试', login_required: true }, headers);
+      return true;
+    }
+    function qiaoQuizTestPublicName(row) {
+      const vis = row.leaderboard_visibility || 'anonymous';
+      const label = String(row.display_name || row.username || '居民');
+      const name = vis === 'public'
+        ? label
+        : vis === 'masked'
+          ? (Array.from(label).slice(0, 1).join('') + '***')
+          : '匿名水友';
+      return { name, visibility: vis };
+    }
+    function qiaoQuizTestRand(seed) {
+      let s = (Number(seed) >>> 0) || 0x9E3779B9;
+      return () => {
+        s = (s + 0x6D2B79F5) | 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    function qiaoQuizTestShuffle(list, rand) {
+      const a = list.slice();
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        const tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+      }
+      return a;
+    }
+    function qiaoQuizTestOrder(len, seed) {
+      return qiaoQuizTestShuffle(Array.from({ length: len }, (_, i) => i), qiaoQuizTestRand(seed));
+    }
+    function qiaoQuizTestSeed() {
+      return crypto.randomBytes(4).readUInt32BE(0);
+    }
+    // 固定 seed 下某一题的选项视图：显示位置 A/B/C/D 与题库原始选项键的映射只保留在服务端
+    function qiaoQuizTestView(raw, seed) {
+      const keys = qiaoQuizTestOptionKeys(raw) || [];
+      let h = 0x811C9DC5;
+      for (const ch of String(seed >>> 0) + ':' + raw.id) {
+        h ^= ch.codePointAt(0);
+        h = Math.imul(h, 0x01000193);
+      }
+      let order = qiaoQuizTestShuffle(keys, qiaoQuizTestRand(h >>> 0));
+      if (keys.length > 1 && order.join('') === keys.join('')) order = order.slice(1).concat(order[0]);
+      const options = {};
+      const map = {};
+      order.forEach((k, i) => {
+        const letter = 'ABCD'[i];
+        options[letter] = raw.options[k];
+        map[letter] = k;
+      });
+      return { options, map };
+    }
+    function qiaoQuizTestQuestion(raw, index, number, seed) {
+      const { options } = qiaoQuizTestView(raw, seed);
+      return { qid: raw.id, type: raw.type, question: raw.question, options, index, number };
+    }
+    // 校验并判分：客户端提交的是打乱后的显示字母，先映射回题库原始选项键再由服务端对照标准答案
+    function qiaoQuizTestFeedback(raw, seed, selected) {
+      const { options, map } = qiaoQuizTestView(raw, seed);
+      const s = String(selected || '').trim().toUpperCase();
+      if (!/^[ABCD]{1,4}$/.test(s) || new Set(s).size !== s.length) return null;
+      if (![...s].every((c) => options[c])) return null;
+      if (raw.type === 'single' && s.length !== 1) return null;
+      const picked = [...s].sort().join('');
+      const original = [...picked].map((c) => map[c]).join('');
+      const correct = qiaoQuizJudge(raw, original);
+      const answerKeys = String(raw.answer || '').toUpperCase();
+      const correctLetters = Object.keys(map).filter((c) => answerKeys.includes(map[c])).sort().join('');
+      const correctText = [...correctLetters].map((c) => c + '. ' + options[c]).join(' / ');
+      return { picked, correct, correct_answer: correctLetters, correct_text: correctText };
+    }
+
+    // 提交答案：后端判题，积分答对 +1 / 答错 -1；会员每天首次答对发放 10 虎粮（写进专属虎虎存档）；
+    // 登录会员每个自然日仅可作答一次（无论对错），重复提交返回首次结果，不重新判题。
+    // A distinct route keeps a new tab from writing to an older API after rollback.
+    if (pathname === '/api/member/quiz-answer' && req.method === 'POST') {
+      sendJson(res, 409, { error: '答题页面已更新，请刷新后再答' });
+      return true;
+    }
+    if (pathname === '/api/member/quiz-question/answer' && req.method === 'POST') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!checkRateLimit(ip, 'qiao_quiz_submit', 90, 60000)) {
+        sendJson(res, 429, { error: '提交过于频繁，请稍后再试' });
+        return true;
+      }
+      const actor = await getQuizActor();
+      if (!checkRateLimit(actor.actorKey, 'quiz_answer', 30, 60 * 1000)) {
+        sendJson(res, 429, { error: '提交过于频繁，请稍后再试' }, actor.setCookie ? { 'Set-Cookie': actor.setCookie } : null);
+        return true;
+      }
+      const body = await readJsonBody(req, 4 * 1024);
+      const nowMs = Date.now();
+      const dayKey = beijingDayStr(nowMs);
+      const question = (await qiaoQuizDailyQuestion(dayKey))?.raw;
+      if (!question) {
+        sendJson(res, 503, { error: '题库暂不可用，请稍后再试' });
+        return true;
+      }
+      if (body?.day_key !== dayKey || body.qid !== question.id) {
+        sendJson(res, 409, { error: '今日题目已刷新，请刷新页面后再答', qid: question.id });
+        return true;
+      }
+      const answer = typeof body.answer === 'string' ? body.answer.trim() : '';
+      if (!answer || (question.options && ['single','multiple'].includes(question.type) &&
+          ((question.type === 'single' && answer.length !== 1) || new Set(answer).size !== answer.length ||
+           ![...answer].every(k => 'ABCD'.includes(k) && question.options[k])))) {
+        sendJson(res, 400, { error: '请先作答' });
+        return true;
+      }
+      const correct = qiaoQuizJudge(question, answer);
+      const delta = correct ? 1 : -1;
+      // 未登录游客：只能自测对错，不写数据库、不上积分榜、不发虎粮；响应不下发标准答案
+      if (!actor.loggedIn) {
+        sendJson(res, 200, {
+          ok: true,
+          correct,
+          delta: 0,
+          already: false,
+          score: null,
+          reward: 0,
+          already_rewarded: false,
+          food: null,
+          logged_in: false,
+        }, actor.setCookie ? { 'Set-Cookie': actor.setCookie } : null);
+        return true;
+      }
+      const expired = new Error('quiz expired');
+      const result = await db.withTx(async (tx) => {
+        // 每位登录会员每个北京时间自然日仅可作答一次（无论对错）；已作答则直接返回已有作答结果，不重复记分、不发奖
+        const existing = await tx.qGet(
+          'SELECT correct, selected FROM member_daily_quiz_answers WHERE actor_key = ? AND day_key = ?',
+          actor.actorKey, dayKey
+        );
+        if (existing) {
+          const row = await tx.qGet('SELECT score FROM member_quiz_scores WHERE actor_key = ?', actor.actorKey);
+          return {
+            already: true,
+            correct: Number(existing.correct) === 1,
+            selected: String(existing.selected || ''),
+            delta: 0,
+            score: Number(row && row.score) || 0,
+            reward: 0,
+            alreadyRewarded: false,
+            alreadyScored: true,
+            food: null,
+          };
+        }
+        // ON CONFLICT 防并发重复提交：仅首次插入成功才计分/发奖
+        const recorded = await tx.qGet(
+          `INSERT INTO member_daily_quiz_answers (actor_key, member_id, day_key, correct, selected, answered_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (actor_key, day_key) DO NOTHING
+           RETURNING actor_key`,
+          actor.actorKey, actor.memberId, dayKey, correct ? 1 : 0, answer.slice(0, 64), nowMs
+        );
+        if (!recorded) {
+          // 并发提交时已有记录：以已存的结果为准，不采用本次提交的判题结果
+          const ans = await tx.qGet(
+            'SELECT correct, selected FROM member_daily_quiz_answers WHERE actor_key = ? AND day_key = ?',
+            actor.actorKey, dayKey
+          );
+          const row = await tx.qGet('SELECT score FROM member_quiz_scores WHERE actor_key = ?', actor.actorKey);
+          return {
+            already: true,
+            correct: Boolean(ans) && Number(ans.correct) === 1,
+            selected: String((ans && ans.selected) || ''),
+            delta: 0,
+            score: Number(row && row.score) || 0,
+            reward: 0,
+            alreadyRewarded: false,
+            alreadyScored: true,
+            food: null,
+          };
+        }
+        await tx.qRun(
+          `INSERT INTO member_quiz_scores (actor_key, member_id, score, right_count, wrong_count, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (actor_key) DO UPDATE SET
+             score = member_quiz_scores.score + EXCLUDED.score,
+             right_count = member_quiz_scores.right_count + EXCLUDED.right_count,
+             wrong_count = member_quiz_scores.wrong_count + EXCLUDED.wrong_count,
+             member_id = COALESCE(EXCLUDED.member_id, member_quiz_scores.member_id),
+             updated_at = EXCLUDED.updated_at`,
+          actor.actorKey, actor.memberId, delta, correct ? 1 : 0, correct ? 0 : 1, nowMs
+        );
+        const row = await tx.qGet('SELECT score FROM member_quiz_scores WHERE actor_key = ?', actor.actorKey);
+        let reward = 0, alreadyRewarded = false, food = null;
+        if (correct && actor.memberId) {
+          const grant = await grantDailyQuizReward(tx, actor.memberId);
+          reward = grant.granted;
+          alreadyRewarded = grant.already;
+          food = grant.food;
+        }
+        // Waiting for the member/pet lock can span midnight. Roll back both writes.
+        if (beijingDayStr() !== dayKey) throw expired;
+        return {
+          already: false,
+          correct,
+          selected: answer.slice(0, 64),
+          delta,
+          score: Number(row && row.score) || 0,
+          reward,
+          alreadyRewarded,
+          alreadyScored: false,
+          food,
+        };
+      }).catch(err => {
+        if (err !== expired) throw err;
+        return null;
+      });
+      if (!result) {
+        sendJson(res, 409, { error: '今日题目已刷新，请刷新页面后再答' });
+        return true;
+      }
+      if (!result.alreadyScored) globalThis.__nnQuizScoreLbCache?.clear();
+      sendJson(res, 200, {
+        ok: true,
+        correct: result.correct,
+        delta: result.delta,
+        already: result.already,
+        already_scored: result.alreadyScored,
+        score: result.score,
+        reward: result.reward,
+        already_rewarded: result.alreadyRewarded,
+        selected: result.selected,
+        correct_answer: String(question.answer || question.answer_text || ''),
+        correct_text: qiaoQuizCorrectText(question),
+        food: result.food,
+        logged_in: actor.loggedIn,
+      }, actor.setCookie ? { 'Set-Cookie': actor.setCookie } : null);
+      return true;
+    }
+
+    // 积分榜：按净积分降序，最多 20 人（10s 内存缓存；不对外暴露 actor_key，逐请求计算 is_me）
+    if (pathname === '/api/member/quiz-leaderboard' && req.method === 'GET') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!checkRateLimit(ip, 'quiz_score_lb', 60, 60 * 1000)) {
+        sendJson(res, 429, { error: '排行榜请求过于频繁，请稍后再试' }); return true;
+      }
+      const limit = Math.max(5, Math.min(20, Number.parseInt(url.searchParams.get('limit') || '20', 10) || 20));
+      const actor = await getQuizActor();
+      const nowMs = Date.now();
+      const cache = globalThis.__nnQuizScoreLbCache || (globalThis.__nnQuizScoreLbCache = new Map());
+      let items = cache.get(limit);
+      if (!items || !items.exp || items.exp <= nowMs) {
+        const rows = await db.qAll(`
+          SELECT s.actor_key, s.score, u.username, u.display_name, u.leaderboard_visibility
+          FROM member_quiz_scores s
+          JOIN member_users u ON u.id = s.member_id
+          WHERE u.disabled = 0
+            AND (u.huya_uid IS NULL OR NOT EXISTS (SELECT 1 FROM hidden_uids h WHERE h.uid = u.huya_uid))
+          ORDER BY s.score DESC, s.updated_at ASC
+          LIMIT ?
+        `, limit);
+        items = {
+          exp: nowMs + 10 * 1000,
+          list: rows.map((r, i) => {
+            const vis = r.leaderboard_visibility || 'anonymous';
+            const label = String(r.display_name || r.username || '居民');
+            const name = vis === 'public'
+              ? label
+              : vis === 'masked'
+                ? (Array.from(label).slice(0, 1).join('') + '***')
+                : '匿名水友';
+            return {
+              rank: i + 1,
+              _actorKey: r.actor_key,
+              name,
+              score: Number(r.score) || 0,
+              visibility: vis,
+            };
+          }),
+        };
+        cache.set(limit, items);
+      }
+      const payload = {
+        items: items.list.map(({ _actorKey, ...pub }) => ({
+          ...pub,
+          is_me: Boolean(actor.loggedIn && _actorKey === actor.actorKey),
+        })),
+        logged_in: actor.loggedIn,
+      };
+      sendJson(res, 200, payload, actor.setCookie ? { 'Set-Cookie': actor.setCookie } : null);
+      return true;
+    }
+
+    // ===== ihu考试：服务端私有题库出题（题目顺序与选项打乱）、逐题判题、服务端计时 =====
+    // 仅登录会员可参加；答完全部题目（status=completed）的轮次进入排行榜，提前结束、重开、过期均不上榜。
+    if (pathname === '/api/member/quiz-test/start' && req.method === 'POST') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!checkRateLimit(ip, 'qiao_quiz_test_start', 60, 60000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+        return true;
+      }
+      const actor = await getQuizActor();
+      if (qiaoQuizTestLoginRequired(actor, res)) return true;
+      const headers = actor.setCookie ? { 'Set-Cookie': actor.setCookie } : null;
+      if (!checkRateLimit(actor.actorKey, 'quiz_test_start', 20, 60000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' }, headers);
+        return true;
+      }
+      const nowMs = Date.now();
+      const bank = await qiaoQuizTestExamBank(beijingDayStr(nowMs));
+      if (!bank) {
+        sendJson(res, 503, { error: '题库暂不可用，请稍后再试' }, headers);
+        return true;
+      }
+      const created = await db.withTx(async (tx) => {
+        // 同一答题者只保留一轮进行中的考试；重开或过期旧轮次不再接受提交
+        await tx.qRun(
+          `UPDATE member_quiz_test_rounds SET status = 'abandoned', finished_at = ?
+           WHERE actor_key = ? AND status = 'active'`,
+          nowMs, actor.actorKey
+        );
+        // 全局限批清理：超过 24 小时的未完成轮次（含已注销会员的轮次）每次最多清 500 行，SKIP LOCKED 避免并发阻塞
+        await tx.qRun(
+          `DELETE FROM member_quiz_test_rounds
+           WHERE id IN (
+             SELECT id FROM member_quiz_test_rounds
+             WHERE (status <> 'completed' OR member_id IS NULL) AND created_at < ?
+             ORDER BY created_at ASC
+             LIMIT 500
+             FOR UPDATE SKIP LOCKED
+           )`,
+          nowMs - 24 * 60 * 60 * 1000
+        );
+        const prev = await tx.qGet(
+          'SELECT order_sig FROM member_quiz_test_rounds WHERE actor_key = ? ORDER BY id DESC LIMIT 1',
+          actor.actorKey
+        );
+        const naturalSig = Array.from({ length: bank.length }, (_, i) => i).join(',');
+        let seed = qiaoQuizTestSeed();
+        let order = qiaoQuizTestOrder(bank.length, seed);
+        let sig = order.join(',');
+        // 避开题库原顺序与上一轮顺序；重洗仍撞上（几乎不可能）时沿用最后一次结果
+        for (let tries = 0; tries < 8 && bank.length > 1 && (sig === naturalSig || sig === prev?.order_sig); tries++) {
+          seed = qiaoQuizTestSeed();
+          order = qiaoQuizTestOrder(bank.length, seed);
+          sig = order.join(',');
+        }
+        const roundKey = crypto.randomBytes(18).toString('hex');
+        await tx.qRun(
+          `INSERT INTO member_quiz_test_rounds
+             (round_key, actor_key, member_id, seed, question_count, order_sig, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', ?)`,
+          roundKey, actor.actorKey, actor.memberId, seed, bank.length, sig, nowMs
+        );
+        return { roundKey, first: qiaoQuizTestQuestion(bank[order[0]], 0, 1, seed) };
+      });
+      sendJson(res, 200, {
+        ok: true,
+        round_id: created.roundKey,
+        total: bank.length,
+        logged_in: actor.loggedIn,
+        question: created.first,
+      }, headers);
+      return true;
+    }
+
+    if (pathname === '/api/member/quiz-test/answer' && req.method === 'POST') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!checkRateLimit(ip, 'qiao_quiz_test_answer', 240, 60000)) {
+        sendJson(res, 429, { error: '提交过于频繁，请稍后再试' });
+        return true;
+      }
+      const actor = await getQuizActor();
+      if (qiaoQuizTestLoginRequired(actor, res)) return true;
+      const headers = actor.setCookie ? { 'Set-Cookie': actor.setCookie } : null;
+      if (!checkRateLimit(actor.actorKey, 'quiz_test_answer', 120, 60000)) {
+        sendJson(res, 429, { error: '提交过于频繁，请稍后再试' }, headers);
+        return true;
+      }
+      const body = await readJsonBody(req, 4 * 1024);
+      const roundKey = typeof body?.round_id === 'string' ? body.round_id.trim() : '';
+      const qid = typeof body?.qid === 'string' ? body.qid.trim() : '';
+      const selected = typeof body?.selected === 'string' ? body.selected : '';
+      if (!/^[0-9a-f]{16,64}$/i.test(roundKey) || !qid || !selected) {
+        sendJson(res, 400, { error: '参数不完整，请重新开始本轮' }, headers);
+        return true;
+      }
+      const nowMs = Date.now();
+      // 回合最多 6 小时：仅跨日窗口（00:00–06:00）才可能存在昨日创建的有效回合
+      const dayNow = beijingDayStr(nowMs);
+      const bankNow = await qiaoQuizTestExamBank(dayNow);
+      if (!bankNow) {
+        sendJson(res, 503, { error: '题库暂不可用，请稍后再试' }, headers);
+        return true;
+      }
+      const dayPrev = beijingDayStr(nowMs - QUIZ_TEST_ROUND_TTL_MS);
+      const bankPrev = dayPrev === dayNow ? bankNow : await qiaoQuizTestExamBank(dayPrev);
+      const outcome = await db.withTx(async (tx) => {
+        const round = await tx.qGet('SELECT * FROM member_quiz_test_rounds WHERE round_key = ? FOR UPDATE', roundKey);
+        if (!round || round.actor_key !== actor.actorKey) {
+          return { status: 404, payload: { error: '本轮已失效，请重新开始' } };
+        }
+        if (round.status !== 'active') {
+          return { status: 409, payload: { error: '本轮已结束，请重新开始', finished: round.status === 'completed', status: round.status } };
+        }
+        if (nowMs - Number(round.created_at) > QUIZ_TEST_ROUND_TTL_MS) {
+          await tx.qRun("UPDATE member_quiz_test_rounds SET status = 'abandoned', finished_at = ? WHERE id = ?", nowMs, round.id);
+          return { status: 409, payload: { error: '本轮已过期，请重新开始', status: 'abandoned' } };
+        }
+        const bank = beijingDayStr(Number(round.created_at)) !== dayNow ? (bankPrev || bankNow) : bankNow;
+        if (bank.length !== Number(round.question_count)) {
+          await tx.qRun("UPDATE member_quiz_test_rounds SET status = 'abandoned', finished_at = ? WHERE id = ?", nowMs, round.id);
+          return { status: 409, payload: { error: '题库已更新，请重新开始', status: 'abandoned' } };
+        }
+        const seed = Number(round.seed);
+        const order = qiaoQuizTestOrder(bank.length, seed);
+        const idx = Number(round.answered_count) || 0;
+        const raw = bank[order[idx]];
+        // 每题只能提交一次：重复/并发提交会因题号错位被拒绝，不会重复计分或改变已判结果
+        if (!raw || raw.id !== qid) {
+          return { status: 409, payload: { error: '题目已变化，请重新开始', status: 'mismatch' } };
+        }
+        const fb = qiaoQuizTestFeedback(raw, seed, selected);
+        if (!fb) return { status: 400, payload: { error: '请选择有效选项' } };
+        const right = (Number(round.right_count) || 0) + (fb.correct ? 1 : 0);
+        const wrong = (Number(round.wrong_count) || 0) + (fb.correct ? 0 : 1);
+        const answered = idx + 1;
+        // 计时从第 1 题判完开始，到最后一题判完结束；提前结束由 /end 停表
+        const firstAt = Number(round.first_answered_at) || nowMs;
+        const finished = answered >= bank.length;
+        const duration = finished ? Math.max(0, nowMs - firstAt) : 0;
+        await tx.qRun(
+          `UPDATE member_quiz_test_rounds
+           SET answered_count = ?, right_count = ?, wrong_count = ?, first_answered_at = ?,
+               duration_ms = ?, status = ?, finished_at = ?
+           WHERE id = ?`,
+          answered, right, wrong, firstAt, duration,
+          finished ? 'completed' : 'active', finished ? nowMs : 0, round.id
+        );
+        const next = finished ? null : qiaoQuizTestQuestion(bank[order[answered]], answered, answered + 1, seed);
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            correct: fb.correct,
+            correct_answer: fb.correct_answer,
+            correct_text: fb.correct_text,
+            right,
+            wrong,
+            answered,
+            total: bank.length,
+            finished,
+            duration_ms: duration,
+            logged_in: actor.loggedIn,
+            next,
+          },
+        };
+      });
+      if (outcome.status === 200 && outcome.payload.finished && actor.loggedIn) {
+        globalThis.__nnQuizTestLbCache?.clear();
+        globalThis.__nnQuizTestLbEpoch = (globalThis.__nnQuizTestLbEpoch || 0) + 1;
+        globalThis.__nnQuizTestLbFlight = null;
+      }
+      sendJson(res, outcome.status, outcome.payload, headers);
+      return true;
+    }
+
+    if (pathname === '/api/member/quiz-test/end' && req.method === 'POST') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!checkRateLimit(ip, 'qiao_quiz_test_end', 60, 60000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+        return true;
+      }
+      const actor = await getQuizActor();
+      if (qiaoQuizTestLoginRequired(actor, res)) return true;
+      const headers = actor.setCookie ? { 'Set-Cookie': actor.setCookie } : null;
+      if (!checkRateLimit(actor.actorKey, 'quiz_test_end', 20, 60000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' }, headers);
+        return true;
+      }
+      const body = await readJsonBody(req, 1024);
+      const roundKey = typeof body?.round_id === 'string' ? body.round_id.trim() : '';
+      if (!/^[0-9a-f]{16,64}$/i.test(roundKey)) {
+        sendJson(res, 400, { error: '参数不完整，请重新开始本轮' }, headers);
+        return true;
+      }
+      const nowMs = Date.now();
+      const outcome = await db.withTx(async (tx) => {
+        const round = await tx.qGet('SELECT * FROM member_quiz_test_rounds WHERE round_key = ? FOR UPDATE', roundKey);
+        if (!round || round.actor_key !== actor.actorKey) {
+          return { status: 404, payload: { error: '本轮已失效，请重新开始' } };
+        }
+        const answered = Number(round.answered_count) || 0;
+        const right = Number(round.right_count) || 0;
+        const wrong = Number(round.wrong_count) || 0;
+        const total = Number(round.question_count) || 0;
+        if (round.status === 'active') {
+          const firstAt = Number(round.first_answered_at) || 0;
+          // 与 answer 相同的 6 小时 TTL：过期回合置为 abandoned，时长钳制在 TTL 内，避免超长空闲写入异常值或 INTEGER 溢出
+          const expired = nowMs - Number(round.created_at) > QUIZ_TEST_ROUND_TTL_MS;
+          const elapsed = firstAt ? Math.min(Math.max(0, nowMs - firstAt), QUIZ_TEST_ROUND_TTL_MS) : 0;
+          await tx.qRun(
+            'UPDATE member_quiz_test_rounds SET status = ?, duration_ms = ?, finished_at = ? WHERE id = ?',
+            expired ? 'abandoned' : 'ended', elapsed, nowMs, round.id
+          );
+          return {
+            status: 200,
+            payload: {
+              ok: true,
+              ended: !expired,
+              finished: false,
+              expired,
+              status: expired ? 'abandoned' : 'ended',
+              answered, right, wrong, total,
+              elapsed_ms: elapsed,
+            },
+          };
+        }
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            ended: round.status === 'ended',
+            finished: round.status === 'completed',
+            answered, right, wrong, total,
+            elapsed_ms: Number(round.duration_ms) || 0,
+          },
+        };
+      });
+      sendJson(res, outcome.status, outcome.payload, headers);
+      return true;
+    }
+
+    if (pathname === '/api/member/quiz-test/leaderboard' && req.method === 'GET') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!checkRateLimit(ip, 'qiao_quiz_test_lb', 60, 60000)) {
+        sendJson(res, 429, { error: '排行榜请求过于频繁，请稍后再试' });
+        return true;
+      }
+      const actor = await getQuizActor();
+      const headers = actor.setCookie ? { 'Set-Cookie': actor.setCookie } : null;
+      const limit = Math.max(5, Math.min(20, Number.parseInt(url.searchParams.get('limit') || '20', 10) || 20));
+      const nowMs = Date.now();
+      // 10s 进程内缓存（与积分榜同模式）：仅缓存公开榜单前 20 名快照；is_me / me 逐请求按当前身份计算
+      const cache = globalThis.__nnQuizTestLbCache || (globalThis.__nnQuizTestLbCache = new Map());
+      let board = cache.get('top');
+      if (!board || board.exp <= nowMs) {
+        const currentEpoch = globalThis.__nnQuizTestLbEpoch || 0;
+        // single-flight：仅复用同一 epoch 的在途查询，避免隐私状态变化后将旧结果回填缓存
+        let flight = globalThis.__nnQuizTestLbFlight;
+        if (!flight || flight.epoch !== currentEpoch) {
+          const newFlight = { epoch: currentEpoch, promise: null };
+          newFlight.promise = (async () => {
+            const rows = await db.qAll(`
+              SELECT t.member_id, t.right_count, t.question_count, t.duration_ms, t.finished_at,
+                     t.username, t.display_name, t.leaderboard_visibility
+              FROM (
+                SELECT DISTINCT ON (r.member_id)
+                       r.member_id, r.right_count, r.question_count, r.duration_ms, r.finished_at, r.id,
+                       u.username, u.display_name, u.leaderboard_visibility
+                FROM member_quiz_test_rounds r
+                JOIN member_users u ON u.id = r.member_id
+                WHERE r.status = 'completed' AND r.member_id IS NOT NULL
+                  AND u.disabled = 0
+                  AND (u.huya_uid IS NULL OR NOT EXISTS (SELECT 1 FROM hidden_uids h WHERE h.uid = u.huya_uid))
+                ORDER BY r.member_id, r.right_count DESC, r.duration_ms ASC, r.finished_at ASC, r.id ASC
+              ) t
+              ORDER BY t.right_count DESC, t.duration_ms ASC, t.finished_at ASC, t.member_id ASC
+              LIMIT 20
+            `);
+            return {
+              exp: Date.now() + QUIZ_TEST_LB_TTL_MS,
+              list: rows.slice(0, QUIZ_TEST_LB_LIMIT).map((r) => {
+                const pub = qiaoQuizTestPublicName(r);
+                return {
+                  member_id: Number(r.member_id) || 0,
+                  name: pub.name,
+                  visibility: pub.visibility,
+                  correct: Number(r.right_count) || 0,
+                  total: Number(r.question_count) || 0,
+                  duration_ms: Number(r.duration_ms) || 0,
+                };
+              }),
+            };
+          })().finally(() => {
+            if (globalThis.__nnQuizTestLbFlight === newFlight) globalThis.__nnQuizTestLbFlight = null;
+          });
+          globalThis.__nnQuizTestLbFlight = newFlight;
+          flight = newFlight;
+        }
+        const fresh = await flight.promise;
+        // 仅当 epoch 与该次 flight 启动时一致才写入缓存，防止旧隐私快照回填
+        if ((globalThis.__nnQuizTestLbEpoch || 0) === flight.epoch) {
+          cache.set('top', fresh);
+          board = fresh;
+        } else {
+          board = cache.get('top') || fresh;
+        }
+      }
+      const memberId = actor.loggedIn ? Number(actor.memberId) || 0 : 0;
+      const items = board.list.slice(0, limit).map((it, i) => ({
+        rank: i + 1,
+        name: it.name,
+        correct: it.correct,
+        total: it.total,
+        duration_ms: it.duration_ms,
+        visibility: it.visibility,
+        is_me: Boolean(memberId && it.member_id === memberId),
+      }));
+      let me = null;
+      if (memberId) {
+        const idx = board.list.findIndex((it) => it.member_id === memberId);
+        if (idx >= 0) {
+          const it = board.list[idx];
+          me = { rank: idx + 1, name: it.name, correct: it.correct, total: it.total, duration_ms: it.duration_ms };
+        } else {
+          // 先走 idx_quiz_test_rounds_best 单行索引查询当前会员个人最佳；从未完成过的用户 O(log N) 直接返回 null，避免全榜扫描
+          const mine = await db.qGet(`
+            SELECT r.right_count, r.question_count, r.duration_ms, r.finished_at,
+                   u.username, u.display_name, u.leaderboard_visibility
+            FROM member_quiz_test_rounds r
+            JOIN member_users u ON u.id = r.member_id
+            WHERE r.member_id = ? AND r.status = 'completed'
+              AND u.disabled = 0
+              AND (u.huya_uid IS NULL OR NOT EXISTS (SELECT 1 FROM hidden_uids h WHERE h.uid = u.huya_uid))
+            ORDER BY r.right_count DESC, r.duration_ms ASC, r.finished_at ASC, r.id ASC
+            LIMIT 1
+          `, memberId);
+          if (mine) {
+            const better = await db.qGet(`
+              SELECT COUNT(*)::int AS c
+              FROM (
+                SELECT DISTINCT ON (r.member_id)
+                       r.member_id, r.right_count, r.duration_ms, r.finished_at
+                FROM member_quiz_test_rounds r
+                JOIN member_users u ON u.id = r.member_id
+                WHERE r.status = 'completed' AND r.member_id IS NOT NULL
+                  AND u.disabled = 0
+                  AND (u.huya_uid IS NULL OR NOT EXISTS (SELECT 1 FROM hidden_uids h WHERE h.uid = u.huya_uid))
+                ORDER BY r.member_id, r.right_count DESC, r.duration_ms ASC, r.finished_at ASC, r.id ASC
+              ) b
+              WHERE (b.right_count > ?)
+                 OR (b.right_count = ? AND b.duration_ms < ?)
+                 OR (b.right_count = ? AND b.duration_ms = ? AND b.finished_at < ?)
+                 OR (b.right_count = ? AND b.duration_ms = ? AND b.finished_at = ? AND b.member_id < ?)
+            `,
+              mine.right_count,
+              mine.right_count, mine.duration_ms,
+              mine.right_count, mine.duration_ms, mine.finished_at,
+              mine.right_count, mine.duration_ms, mine.finished_at, memberId
+            );
+            const pub = qiaoQuizTestPublicName(mine);
+            me = {
+              rank: (Number(better?.c) || 0) + 1,
+              name: pub.name,
+              correct: Number(mine.right_count) || 0,
+              total: Number(mine.question_count) || 0,
+              duration_ms: Number(mine.duration_ms) || 0,
+            };
+          }
+        }
+      }
+      sendJson(res, 200, { items, me, logged_in: actor.loggedIn }, headers);
+      return true;
+    }
+
+    // ===== 牛币排行榜：只展示主动选择公开/匿名展示的会员（30s 内存缓存） =====
+    const coinLbCache = globalThis.__nnCoinLbCache || (globalThis.__nnCoinLbCache = new Map());
+    if (pathname === '/api/member/coin-leaderboard' && req.method === 'GET') {
+      if (!checkRateLimit(ip, 'coin_leaderboard', 60, 60 * 1000)) {
+        sendJson(res, 429, { error: '排行榜请求过于频繁，请稍后再试' }); return true;
+      }
+      const limit = Math.max(5, Math.min(50, Number.parseInt(url.searchParams.get('limit') || '20', 10) || 20));
+      const nowMs = Date.now();
+      const cached = coinLbCache.get(limit);
+      if (cached && cached.exp > nowMs) {
+        sendJson(res, 200, cached.payload);
+        return true;
+      }
+      const rows = await db.qAll(`
+        SELECT w.balance, w.total_earned, u.username, u.display_name, u.leaderboard_visibility,
+          CASE WHEN u.huya_uid IS NOT NULL AND u.huya_uid <> '' AND u.profile_public=1 AND u.leaderboard_visibility='public' THEN
+            COALESCE((SELECT json_agg(json_build_object('item_id',c.item_id,'category',c.category)) FROM member_cosmetics c WHERE c.member_id=u.id AND c.equipped=1), '[]'::json) ELSE '[]'::json END AS cosmetics
+        FROM member_wallets w
+        JOIN member_users u ON u.id = w.member_id
+        WHERE u.disabled = 0 AND u.leaderboard_visibility IN ('public', 'masked')
+          AND (u.huya_uid IS NULL OR NOT EXISTS (SELECT 1 FROM hidden_uids h WHERE h.uid = u.huya_uid))
+        ORDER BY w.balance DESC, w.total_earned DESC, w.updated_at ASC
+        LIMIT ?
+      `, limit);
+      const payload = { items: rows.map((r, i) => {
+        const label = String(r.display_name || r.username || '居民');
+        return {
+          rank: i + 1,
+          name: r.leaderboard_visibility === 'public'
+            ? label
+            : (Array.from(label).slice(0, 1).join('') + '***'),
+          balance: Number(r.balance) || 0,
+          total_earned: Number(r.total_earned) || 0,
+          visibility: r.leaderboard_visibility,
+          cosmetics: r.leaderboard_visibility === 'public' && Array.isArray(r.cosmetics) ? r.cosmetics : [],
+        };
+      }) };
+      coinLbCache.set(limit, { exp: nowMs + 30 * 1000, payload });
+      sendJson(res, 200, payload);
+      return true;
+    }
+
+    // ===== 牛币钱包：余额、收支流水与每日签到 =====
+    if (pathname === '/api/member/wallet' && req.method === 'GET') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      await db.qRun(
+        'INSERT INTO member_wallets (member_id, balance, total_earned, total_spent, updated_at) VALUES (?, 0, 0, 0, ?) ON CONFLICT (member_id) DO NOTHING',
+        member.id, Date.now()
+      );
+      const todayKey = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+      const [wallet, transactions, claimToday] = await Promise.all([
+        db.qGet('SELECT balance, total_earned, total_spent, updated_at FROM member_wallets WHERE member_id = ?', member.id),
+        db.qAll('SELECT id, delta, balance_after, kind, title, created_at FROM member_wallet_transactions WHERE member_id = ? ORDER BY id DESC LIMIT 50', member.id),
+        db.qGet('SELECT id FROM member_wallet_transactions WHERE member_id = ? AND reference_key = ?',member.id,'daily-checkin:'+todayKey),
+      ]);
+      sendJson(res, 200, {
+        wallet: {
+          balance: Number(wallet && wallet.balance) || 0,
+          total_earned: Number(wallet && wallet.total_earned) || 0,
+          total_spent: Number(wallet && wallet.total_spent) || 0,
+          updated_at: Number(wallet && wallet.updated_at) || 0,
+        },
+        transactions,
+        daily_checkin_reward: 5,
+        checked_in_today: Boolean(claimToday),
+      });
+      return true;
+    }
+
+    if (pathname === '/api/member/wallet/checkin' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      if (!checkRateLimit(`m:${member.id}`, 'wallet_checkin', 5, 60 * 1000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+        return true;
+      }
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+      }).formatToParts(new Date());
+      const part = (key) => parts.find((x) => x.type === key)?.value || '';
+      const dayKey = part('year') + '-' + part('month') + '-' + part('day');
+      const referenceKey = 'daily-checkin:' + dayKey;
+      const nowMs = Date.now();
+      const result = await db.withTx(async (tx) => {
+        await tx.qRun(
+          'INSERT INTO member_wallets (member_id, balance, total_earned, total_spent, updated_at) VALUES (?, 0, 0, 0, ?) ON CONFLICT (member_id) DO NOTHING',
+          member.id, nowMs
+        );
+        const wallet = await tx.qGet('SELECT balance FROM member_wallets WHERE member_id = ? FOR UPDATE', member.id);
+        const prior = await tx.qGet(
+          'SELECT id FROM member_wallet_transactions WHERE member_id = ? AND reference_key = ?',
+          member.id, referenceKey
+        );
+        if (prior) return { claimed: false, balance: Number(wallet.balance) || 0 };
+        const reward = 5;
+        const balance = (Number(wallet.balance) || 0) + reward;
+        await tx.qRun(
+          'UPDATE member_wallets SET balance = ?, total_earned = total_earned + ?, updated_at = ? WHERE member_id = ?',
+          balance, reward, nowMs, member.id
+        );
+        await tx.qRun(
+          'INSERT INTO member_wallet_transactions (member_id, delta, balance_after, kind, title, reference_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          member.id, reward, balance, 'checkin', '每日签到奖励', referenceKey, nowMs
+        );
+        return { claimed: true, reward, balance };
+      });
+      coinLbCache.clear();
+      sendJson(res, 200, result.claimed
+        ? { ok: true, ...result, message: '签到成功，获得 5 牛币' }
+        : { ok: true, ...result, message: '今天已经签到过啦，明天再来' });
+      return true;
+    }
+
+    // ===== 牛币商城：服务端扣款、库存与装扮管理 =====
+    const shopCatalog = [{"id":"title-niuniu-veteran","category":"title","name":"牛牛老住户","subtitle":"在牛牛宇宙留下足迹","description":"专属会员称号，展示你的老住户身份。","price":35,"rarity":"普通","icon":"✦"},{"id":"title-meme-scholar","category":"title","name":"名场面研究员","subtitle":"梗点捕捉能力认证","description":"献给认真补课、熟悉名场面的水友。","price":75,"rarity":"稀有","icon":"⌘"},{"id":"title-cosmos-legend","category":"title","name":"牛牛宇宙传说","subtitle":"星际级收藏称号","description":"高阶收藏称号，彰显你的宇宙资历。","price":160,"rarity":"典藏","icon":"♛"},{"id":"frame-golden-orbit","category":"frame","name":"鎏金轨道","subtitle":"暖金星环头像框","description":"多层金属镶边、细密高光与星芒装饰，可在数据查询和应援中展示。","price":65,"rarity":"普通","icon":"◎"},{"id":"frame-nebula","category":"frame","name":"星云漫游","subtitle":"紫蓝星云头像框","description":"多层金属镶边、细密高光与星芒装饰，可在数据查询和应援中展示。","price":115,"rarity":"稀有","icon":"✧"},{"id":"frame-supernova","category":"frame","name":"超新星","subtitle":"高亮爆发头像框","description":"多层金属镶边、细密高光与星芒装饰，可在数据查询和应援中展示。","price":220,"rarity":"典藏","icon":"✹"},{"id":"badge-first-light","category":"badge","name":"初见星光","subtitle":"牛牛宇宙启程纪念","description":"记录你成为牛牛宇宙水友的第一枚勋章。","price":25,"rarity":"普通","icon":"★"},{"id":"badge-exam-master","category":"badge","name":"名场面通关者","subtitle":"居民认证考试纪念勋章","description":"纪念你在牛牛宇宙居民认证考试中的成绩。","price":65,"rarity":"稀有","icon":"◆"},{"id":"badge-double-core","category":"badge","name":"双核见证者","subtitle":"双核恒星特别纪念","description":"献给见证牛牛传媒双核故事的水友。","price":120,"rarity":"典藏","icon":"✪"},{"id":"frame-egg","category":"frame","name":"铁蛋·紫焰","subtitle":"金紫珐琅蛋壳","description":"多层金属镶边、细密高光与星芒装饰，可在数据查询和应援中展示。","price":80,"rarity":"稀有","icon":"🥚"},{"id":"frame-bull","category":"frame","name":"牛人·翡翠角","subtitle":"青金牛角星环","description":"多层金属镶边、细密高光与星芒装饰，可在数据查询和应援中展示。","price":80,"rarity":"稀有","icon":"🐮"},{"id":"frame-dual","category":"frame","name":"蛋牛·双核共振","subtitle":"双阵营交错光环","description":"多层金属镶边、细密高光与星芒装饰，可在数据查询和应援中展示。","price":240,"rarity":"典藏","icon":"✦"},{"id":"nick-egg","category":"nickname","name":"铁蛋紫金","subtitle":"紫金渐变昵称","description":"专属渐变字色与轻微流光，站内数据查询与应援同步展示。","price":55,"rarity":"稀有","icon":"🥚"},{"id":"nick-bull","category":"nickname","name":"牛人翡翠","subtitle":"翡翠青绿昵称","description":"专属渐变字色与轻微流光，站内数据查询与应援同步展示。","price":55,"rarity":"稀有","icon":"🐮"},{"id":"nick-rose","category":"nickname","name":"星河玫瑰","subtitle":"玫瑰紫蓝昵称","description":"专属渐变字色与轻微流光，站内数据查询与应援同步展示。","price":85,"rarity":"稀有","icon":"✦"},{"id":"nick-dual","category":"nickname","name":"双核虹彩","subtitle":"双核炫彩昵称","description":"专属渐变字色与轻微流光，站内数据查询与应援同步展示。","price":160,"rarity":"典藏","icon":"✧"},{"id":"nick-gold","category":"nickname","name":"恒星鎏金","subtitle":"金属金昵称","description":"专属渐变字色与轻微流光，站内数据查询与应援同步展示。","price":110,"rarity":"稀有","icon":"★"},{"id":"frame-egg-crown","category":"frame","name":"铁蛋·冠冕","subtitle":"紫晶鎏金双层皇冠","description":"紫晶、金丝与星钻构成的典藏蛋壳星环。","price":175,"rarity":"典藏","icon":"♛"},{"id":"frame-bull-crown","category":"frame","name":"牛人·翡翠王座","subtitle":"碧玉金角双层星环","description":"翡翠、香槟金和琉璃高光，牛系收藏款。","price":175,"rarity":"典藏","icon":"♜"},{"id":"nick-aurora","category":"nickname","name":"蛋牛·极光流彩","subtitle":"晨金、紫晶与翡翠流光","description":"三色流光缓慢过渡，双核收藏昵称。","price":180,"rarity":"典藏","icon":"✦"}];
+    if (pathname === '/api/member/shop' && req.method === 'GET') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      const owned = await db.qAll('SELECT item_id, category, equipped, created_at FROM member_cosmetics WHERE member_id = ? ORDER BY created_at DESC', member.id);
+      const wallet = await db.qGet('SELECT balance FROM member_wallets WHERE member_id = ?', member.id);
+      const ownedMap = new Map(owned.map((x) => [x.item_id, x]));
+      sendJson(res, 200, {
+        balance: Number(wallet && wallet.balance) || 0,
+        catalog: shopCatalog.map((item) => ({ ...item, owned: ownedMap.has(item.id), equipped: Boolean(ownedMap.get(item.id) && ownedMap.get(item.id).equipped) })),
+        inventory: owned.map((x) => ({ ...x, item: shopCatalog.find((item) => item.id === x.item_id) || null })),
+      });
+      return true;
+    }
+
+    if (pathname === '/api/member/shop/redeem' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      if (!checkRateLimit(`m:${member.id}`, 'shop_redeem', 12, 60 * 60 * 1000)) { sendJson(res, 429, { error: '兑换太频繁，请稍后再试' }); return true; }
+      const body = await readJsonBody(req);
+      const item = shopCatalog.find((x) => x.id === String(body.item_id || ''));
+      if (!item) { sendJson(res, 400, { error: '奖励不存在或已下架' }); return true; }
+      const nowMs = Date.now();
+      const result = await db.withTx(async (tx) => {
+        await tx.qRun('INSERT INTO member_wallets (member_id, balance, total_earned, total_spent, updated_at) VALUES (?, 0, 0, 0, ?) ON CONFLICT (member_id) DO NOTHING', member.id, nowMs);
+        const wallet = await tx.qGet('SELECT balance FROM member_wallets WHERE member_id = ? FOR UPDATE', member.id);
+        const prior = await tx.qGet('SELECT item_id FROM member_cosmetics WHERE member_id = ? AND item_id = ?', member.id, item.id);
+        if (prior) return { error: '你已经拥有这件奖励了', status: 409 };
+        const balanceNow = Number(wallet && wallet.balance) || 0;
+        if (balanceNow < item.price) return { error: '牛币余额不足', status: 400, balance: balanceNow };
+        const balance = balanceNow - item.price;
+        await tx.qRun('UPDATE member_wallets SET balance = ?, total_spent = total_spent + ?, updated_at = ? WHERE member_id = ?', balance, item.price, nowMs, member.id);
+        await tx.qRun('INSERT INTO member_wallet_transactions (member_id, delta, balance_after, kind, title, reference_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', member.id, -item.price, balance, 'shop', '兑换：' + item.name, 'shop:' + item.id, nowMs);
+        await tx.qRun('INSERT INTO member_cosmetics (member_id, item_id, category, equipped, created_at) VALUES (?, ?, ?, 0, ?)', member.id, item.id, item.category, nowMs);
+        return { ok: true, item, balance };
+      });
+      if (result.error) { sendJson(res, result.status || 400, result); return true; }
+      coinLbCache.clear();
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    if (pathname === '/api/member/shop/equip' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      if (!checkRateLimit('member:' + member.id, 'shop_equip', 20, 60 * 1000) || !checkRateLimit(ip, 'shop_equip_ip', 60, 60 * 1000)) {
+        sendJson(res, 429, { error: '切换装扮太频繁，请稍后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const item = shopCatalog.find((x) => x.id === String(body.item_id || ''));
+      if (!item) { sendJson(res, 400, { error: '装扮不存在' }); return true; }
+      const result = await db.withTx(async (tx) => {
+        await tx.qGet('SELECT id FROM member_users WHERE id = ? FOR UPDATE', member.id);
+        const owned = await tx.qGet('SELECT item_id, equipped FROM member_cosmetics WHERE member_id = ? AND item_id = ? FOR UPDATE', member.id, item.id);
+        if (!owned) return { error: '请先兑换这件奖励', status: 404 };
+        if (body.equipped === false) {
+          await tx.qRun('UPDATE member_cosmetics SET equipped = 0 WHERE member_id = ? AND item_id = ?', member.id, item.id);
+        } else {
+          await tx.qRun('UPDATE member_cosmetics SET equipped = 0 WHERE member_id = ? AND category = ?', member.id, item.category);
+          await tx.qRun('UPDATE member_cosmetics SET equipped = 1 WHERE member_id = ? AND item_id = ?', member.id, item.id);
+        }
+        return { ok: true, item_id: item.id, category: item.category };
+      });
+      if (result.error) { sendJson(res, result.status, result); return true; }
+      invalidatePrivacyState({ cosmeticsOnly: true, clearHome: true });
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    // ===== 牛牛宇宙居民认证考试：服务端抽题、判分与牛币奖励 =====
+    if (pathname === '/api/member/exam/current' && req.method === 'GET') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      const row = await db.qGet(
+        "SELECT id, level, started_at, expires_at FROM member_exam_attempts WHERE member_id = ? AND status = 'pending' AND expires_at > ? AND questions_json LIKE '%\"id\":\"v4-%' ORDER BY started_at DESC LIMIT 1",
+        member.id, Date.now()
+      );
+      sendJson(res, 200, { attempt: pendingMetadata(row), beta: true });
+      return true;
+    }
+
+    if (pathname === '/api/member/exam/history' && req.method === 'GET') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      const rows = await db.qAll(
+        "SELECT id, level, score, correct_count, total_count, reward, result_json, started_at, completed_at FROM member_exam_attempts WHERE member_id = ? AND status = 'completed' ORDER BY completed_at DESC LIMIT 20",
+        member.id
+      );
+      const passedRows = await db.qAll("SELECT DISTINCT level FROM member_exam_attempts WHERE member_id = ? AND status = 'completed' AND score >= 80", member.id);
+      let graduateAvailable=false;
+      if (levelPasswordStatus('graduate', undefined) !== 503) {
+        try { loadPrivateExamPool(process.env.NNCM_GRAD_EXAM_BANK_PATH||'',__cosmosDir,[uploadsDir],'graduate'); graduateAvailable=true; } catch {}
+      }
+      sendJson(res, 200, { graduate_available: graduateAvailable, passed_levels: passedRows.map(r=>r.level), history: rows.map((r) => ({
+        id: r.id, level: r.level, score: Number(r.score), correct_count: Number(r.correct_count),
+        total_count: Number(r.total_count), reward: Number(r.reward), started_at: Number(r.started_at),
+        completed_at: Number(r.completed_at), result: publicHistoryResult(safeJsonParse(r.result_json, {}))
+      })) });
+      return true;
+    }
+
+    function betaPasswordError(member, body, level) {
+      const status = levelPasswordStatus(level,body?.password);
+      if(status===503)return {status:503,error:'牛牛考试内测尚未配置，请联系维护者'};
+      // Enforce throttling before successful access too; never log submitted passwords.
+      const memberOk=checkRateLimit(`m:${member.id}`,'exam_beta_verify',12,15*60*1000);
+      const ipOk=checkRateLimit(ip,'exam_beta_verify_ip',40,15*60*1000);
+      if(!memberOk||!ipOk)return {status:429,error:'验证过于频繁，请15分钟后重试'};
+      if(status!==200){
+        const m=checkRateLimit(`m:${member.id}`,'exam_beta_failed',5,15*60*1000);
+        const i=checkRateLimit(ip,'exam_beta_failed_ip',20,15*60*1000);
+        return {status:m&&i?403:429,error:m&&i?'内测密码不正确':'尝试次数过多，请15分钟后重试'};
+      }
+      return null;
+    }
+    function allowBetaPassword(member,body,level){
+      const failure=betaPasswordError(member,body,level);
+      if(failure){sendJson(res,failure.status,failure);return false;}
+      return true;
+    }
+    if (pathname === '/api/member/exam/review' && req.method === 'POST') {
+      const member=await getMemberFromReq(req);
+      if(!member){sendJson(res,401,{error:'请先登录水友账号'});return true;}
+      if (!checkRateLimit(`m:${member.id}`, 'exam_review', 20, 60*60*1000) || !checkRateLimit(ip, 'exam_review_ip', 60, 60*60*1000)) { sendJson(res,429,{error:'复盘请求过于频繁，请稍后再试'});return true; }
+      const body=await readJsonBody(req,8*1024);
+      const attemptId=String(body.attempt_id||'');
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(attemptId)) { sendJson(res,400,{error:'考试记录编号无效'});return true; }
+      const row=await db.qGet("SELECT level, result_json FROM member_exam_attempts WHERE id = ? AND member_id = ? AND status = 'completed'",attemptId,member.id);
+      if(!row){sendJson(res,404,{error:'考试记录不存在'});return true;}
+      if(!allowBetaPassword(member,body,row.level))return true;
+      sendJson(res,200,{result:safeJsonParse(row.result_json,{})});return true;
+    }
+
+    if (pathname === '/api/member/exam/start' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      const body = await readJsonBody(req, 8 * 1024);
+      const key = String(body.level || '');
+      const level = Object.hasOwn(LEVELS,key) ? LEVELS[key] : null;
+      if (!level) { sendJson(res, 400, { error: '考试等级无效' }); return true; }
+      if(!allowBetaPassword(member,body,key))return true;
+      const passedRows = await db.qAll("SELECT DISTINCT level FROM member_exam_attempts WHERE member_id = ? AND status = 'completed' AND score >= 80", member.id);
+      if (!prerequisites(key, passedRows.map(r=>r.level))) { sendJson(res,403,{error:'请先通过前一级认证'}); return true; }
+      const current = await db.qGet(
+        "SELECT id, level, questions_json, started_at, expires_at FROM member_exam_attempts WHERE member_id = ? AND status = 'pending' AND expires_at > ? AND questions_json LIKE '%\"id\":\"v4-%' ORDER BY started_at DESC LIMIT 1",
+        member.id, Date.now()
+      );
+      if (current) {
+        if(current.level!==key){sendJson(res,409,{error:'请返回大厅，使用原考试级别密码续考'});return true;}
+        const stored = JSON.parse(current.questions_json || '[]');
+        sendJson(res, 200, { attempt: {
+          id: current.id, level: current.level, started_at: Number(current.started_at), expires_at: Number(current.expires_at),
+          paper:stored[0]?.paper, questions: publicQuestions(stored)
+        }, resumed: true });
+        return true;
+      }
+      const graduatePaper=String(body.paper||'');
+      if(key==='graduate'&&!['A','B','C'].includes(graduatePaper)){sendJson(res,400,{error:'请选择 A、B 或 C 卷'});return true;}
+      if (!checkRateLimit(`m:${member.id}`, 'exam_start', 6, 60 * 60 * 1000) || !checkRateLimit(ip,'exam_start_ip',30,60*60*1000)) {
+        sendJson(res, 429, { error: '新开考试过于频繁，请稍后再试' }); return true;
+      }
+      let pool;
+      try { pool=key==='graduate'?loadPrivateExamPool(process.env.NNCM_GRAD_EXAM_BANK_PATH||'',__cosmosDir,[uploadsDir],'graduate'):loadPrivateExamPool(process.env.NNCM_EXAM_BANK_PATH,__cosmosDir,[uploadsDir]); }
+      catch { sendJson(res,503,{error:key==='graduate'?'研究生准入考试题库尚未开放，请等待通知':'内测题库尚未配置或校验失败，请联系维护者'});return true; }
+      const nowMs = Date.now();
+      const attemptId = crypto.randomUUID();
+      const expiresAt = nowMs + 4 * 60 * 60 * 1000;
+      const started = await db.withTx(async tx=>{
+        await tx.qGet('SELECT id FROM member_users WHERE id = ? FOR UPDATE', member.id);
+        const pending = await tx.qGet("SELECT id, level, questions_json, started_at, expires_at FROM member_exam_attempts WHERE member_id = ? AND status = 'pending' AND expires_at > ? AND questions_json LIKE '%\"id\":\"v4-%' ORDER BY started_at DESC LIMIT 1",member.id,nowMs);
+        if(pending&&pending.level!==key)return {error:'请返回大厅，使用原考试级别密码续考',status:409};
+        if(pending) return {attempt:{id:pending.id,level:pending.level,started_at:Number(pending.started_at),expires_at:Number(pending.expires_at),paper:JSON.parse(pending.questions_json)[0]?.paper,questions:publicQuestions(JSON.parse(pending.questions_json))},resumed:true};
+        let chosen;
+        try {
+          if(key==='graduate')chosen=drawGraduate(pool,graduatePaper);
+          else {
+            const rows=await tx.qAll("SELECT DISTINCT ON (level) level, questions_json FROM member_exam_attempts WHERE member_id = ? AND level IN ('calf','satellite','planet','star') AND questions_json LIKE '%\"id\":\"v4-%' ORDER BY level, started_at, id", member.id);
+            chosen=drawResident(pool,key,rows.map(r=>({level:r.level,questions:JSON.parse(r.questions_json||'[]')})));
+          }
+        } catch { return {error:'有效未重复题目数量不足，请联系维护者',status:503}; }
+        await tx.qRun("INSERT INTO member_exam_attempts (id, member_id, level, questions_json, status, total_count, started_at, expires_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)",attemptId,member.id,key,JSON.stringify(chosen),level.count,nowMs,expiresAt);
+        return {attempt:{id:attemptId,level:key,started_at:nowMs,expires_at:expiresAt,paper:chosen[0]?.paper,questions:publicQuestions(chosen)},resumed:false};
+      });
+      sendJson(res,started.status||200,started);
+      return true;
+    }
+
+    if (pathname === '/api/member/exam/submit' && req.method === 'POST') {
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res, 401, { error: '请先登录水友账号' }); return true; }
+      if (!checkRateLimit(`m:${member.id}`, 'exam_submit', 20, 60 * 60 * 1000)) {
+        sendJson(res, 429, { error: '交卷操作过于频繁，请稍后再试' }); return true;
+      }
+      const body = await readJsonBody(req, 64 * 1024);
+      const attemptId = String(body.attempt_id || '').trim();
+      if (!/^[0-9a-f-]{36}$/i.test(attemptId)) { sendJson(res, 400, { error: '考试记录无效' }); return true; }
+      const result = await db.withTx(async (tx) => {
+        const attempt = await tx.qGet('SELECT * FROM member_exam_attempts WHERE id = ? AND member_id = ? FOR UPDATE', attemptId, member.id);
+        if (!attempt) return { error: '找不到这场考试，请重新进入考试大厅', status: 404 };
+        const passwordFailure=betaPasswordError(member,body,attempt.level);
+        if(passwordFailure)return passwordFailure;
+        if (attempt.status === 'completed') return { result: safeJsonParse(attempt.result_json, {}), already_completed: true };
+        if (Number(attempt.expires_at) < Date.now()) return { error: '本场考试已超时，请重新开始', status: 410 };
+        const questions = JSON.parse(attempt.questions_json || '[]');
+        const answers = body.answers && typeof body.answers === 'object' ? body.answers : {};
+        const meta = LEVELS[attempt.level];
+        if (!meta || !questions.length) return { error: '考试数据异常，请联系管理员', status: 500 };
+        if (questions.some(q=>!isCurrentQuestion(q)||q.id.startsWith('v4-grad-')!==(attempt.level==='graduate'))) return {error:'题库已更新，请返回大厅重新开始',status:410};
+        if (questions.some(q=>normalizeResponse(q,answers[q.id])===null)) return {error:'请完成全部题目后交卷',status:400};
+        const formalPaper=attempt.level==='graduate'&&questions.length===28&&questions.every(q=>Number.isFinite(q.points));
+        const candidate=formalPaper?normalizeCandidate(body.candidate):null;
+        if(formalPaper&&!candidate)return {error:'请填写姓名（可用昵称）和数字直播间号',status:400};
+        const review = questions.map((q) => {
+          const validSelected = normalizeResponse(q,answers[q.id]);
+          const correct = responseCorrect(q,validSelected);
+          return {
+            id: q.id, person: q.person, question: q.question, options: q.options,
+            user_answer: validSelected, user_text: responseText(q,validSelected), type: questionType(q), correct_answer: q.answer, correct_text: q.answer_text, ...(Array.isArray(q.blanks)?{blank_marks:fillMarks(q,validSelected)}:{}),
+            is_correct: correct, ...(Number.isFinite(q.points)?{points:q.points,earned_points:earnedPoints(q,validSelected)}:{}), topic:q.topic, source_url:q.source_url, ...(Array.isArray(q.source_urls)?{source_urls:q.source_urls}:{})
+          };
+        });
+        const correctCount = review.filter((q) => q.is_correct).length;
+        const total = review.length;
+        const profile = grade(review, attemptId);
+        const {score, passed, perfect} = profile;
+        const passRef = 'exam-pass:' + attempt.level;
+        const perfectRef = 'exam-perfect:' + attempt.level;
+        const perfectBonus = Math.round(meta.reward * 0.5);
+        const nowMs = Date.now();
+        let reward = 0;
+        let rewardNote = '';
+        let walletBalance = null;
+        if (passed) {
+          await tx.qRun(
+            'INSERT INTO member_wallets (member_id, balance, total_earned, total_spent, updated_at) VALUES (?, 0, 0, 0, ?) ON CONFLICT (member_id) DO NOTHING',
+            member.id, nowMs
+          );
+          const wallet = await tx.qGet('SELECT balance FROM member_wallets WHERE member_id = ? FOR UPDATE', member.id);
+          let balance = Number(wallet && wallet.balance) || 0;
+          const existingRewards = await tx.qAll(
+            'SELECT reference_key FROM member_wallet_transactions WHERE member_id = ? AND reference_key IN (?, ?)',
+            member.id, passRef, perfectRef
+          );
+          const claimedSet = new Set(existingRewards.map((r) => String(r.reference_key || '')));
+          const grants = [];
+          if (!claimedSet.has(passRef)) {
+            grants.push({ amount: meta.reward, ref: passRef, title: meta.label + '首次通关奖励' });
+          }
+          if (perfect && !claimedSet.has(perfectRef) && perfectBonus > 0) {
+            grants.push({ amount: perfectBonus, ref: perfectRef, title: meta.label + '首次满分奖励' });
+          }
+          for (const g of grants) {
+            balance += g.amount;
+            reward += g.amount;
+            await tx.qRun(
+              'UPDATE member_wallets SET balance = ?, total_earned = total_earned + ?, updated_at = ? WHERE member_id = ?',
+              balance, g.amount, nowMs, member.id
+            );
+            await tx.qRun(
+              'INSERT INTO member_wallet_transactions (member_id, delta, balance_after, kind, title, reference_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+              member.id, g.amount, balance, 'exam', g.title, g.ref, nowMs
+            );
+          }
+          walletBalance = balance;
+          if (grants.length === 2) rewardNote = '已发放首次通关及满分奖励';
+          else if (grants.length === 1 && grants[0].ref === perfectRef) rewardNote = '首通奖励已领，本次补发首次满分差额';
+          else if (grants.length === 1) rewardNote = '已发放首次通关奖励（首次满分可再补发 ' + perfectBonus + ' 牛币）';
+          else rewardNote = '该等级' + (perfect ? '首通与满分' : '首次通关') + '奖励已领取，本次仅记录成绩与复盘';
+        }
+        const resultPayload = {
+          ...(questions[0]?.paper?{paper:questions[0].paper}:{}), ...(candidate?{candidate}:{}),
+          attempt_id: attemptId, level: attempt.level, level_label: meta.label,
+          certificate: passed ? meta.certificate : '', score, correct_count: correctCount,
+          wrong_count: total - correctCount, total_count: total, reward, reward_note: rewardNote, passed, perfect,
+          ...profile, review, completed_at: nowMs
+        };
+        if (walletBalance != null) resultPayload.wallet_balance = walletBalance;
+        await tx.qRun(
+          "UPDATE member_exam_attempts SET status = 'completed', score = ?, correct_count = ?, reward = ?, result_json = ?, completed_at = ? WHERE id = ? AND member_id = ?",
+          score, correctCount, reward, JSON.stringify(resultPayload), nowMs, attemptId, member.id
+        );
+        return { result: resultPayload, already_completed: false };
+      });
+      if (result.error) { sendJson(res, result.status || 400, { error: result.error }); return true; }
+      coinLbCache.clear();
+      sendJson(res, 200, { ok: true, ...result });
+      return true;
+    }
+
     // ===== 独立水友账号接口（/api/member/*） =====
     if (pathname === '/api/member/captcha' && req.method === 'GET') {
       if (!checkRateLimit(ip, 'member_captcha', 30, 60 * 1000)) {
@@ -2393,6 +4182,107 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       return true;
     }
 
+    if (pathname === '/api/member/liyuxuan-weather-consent') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (req.method !== 'GET' && req.method !== 'POST') {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return true;
+      }
+      // Do not let background preference reads consume the opt-out budget.
+      const ipBucket = req.method === 'GET' ? 'liyuxuan_weather_read_ip' : 'liyuxuan_weather_write_ip';
+      if (!checkRateLimit(ip, ipBucket, 60, 60000)) {
+        sendJson(res, 429, { error: '请稍后再操作' });
+        return true;
+      }
+      const member = await getMemberFromReq(req);
+      if (!member) {
+        if (req.method === 'GET') sendJson(res, 200, { memberId: null, enabled: false });
+        else sendJson(res, 401, { error: '请先登录水友账号' });
+        return true;
+      }
+      if (req.method === 'GET') {
+        const row = await db.qGet('SELECT 1 FROM liyuxuan_weather_consents WHERE member_id = ?', member.id);
+        sendJson(res, 200, { memberId: member.id, enabled: Boolean(row) });
+        return true;
+      }
+      if (!checkRateLimit('m:' + member.id, 'liyuxuan_weather_consent', 60, 60000)) {
+        sendJson(res, 429, { error: '请稍后再操作' });
+        return true;
+      }
+      const body = await readJsonBody(req, 1024, { destroyOnLimit: false });
+      if (typeof body?.enabled !== 'boolean' || !Number.isSafeInteger(body.memberId) ||
+          Object.keys(body).length !== 2) {
+        sendJson(res, 400, { error: '天气授权参数无效' });
+        return true;
+      }
+      // The ID guards against switching accounts in another tab. Only the
+      // authenticated session can select the row to read or write.
+      if (body.memberId !== member.id) {
+        sendJson(res, 409, { error: '水友账户已切换，请重新确认' });
+        return true;
+      }
+      if (body.enabled) {
+        await db.qRun('INSERT INTO liyuxuan_weather_consents (member_id) VALUES (?) ON CONFLICT DO NOTHING', member.id);
+      } else {
+        await db.qRun('DELETE FROM liyuxuan_weather_consents WHERE member_id = ?', member.id);
+      }
+      sendJson(res, 200, { memberId: member.id, enabled: body.enabled });
+      return true;
+    }
+
+    if (pathname === '/api/member/qiaoqiao-week') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      const write = req.method === 'POST';
+      if (!write && req.method !== 'GET') {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return true;
+      }
+      const member = await getMemberFromReq(req);
+      if (write && !member) {
+        sendJson(res, 401, { error: '请先登录水友账号' });
+        return true;
+      }
+      if (!checkRateLimit(member ? 'm:' + member.id : getClientIp(req), 'qiaoqiao_week', 60, 60000)) {
+        sendJson(res, 429, { error: '请稍后再操作' });
+        return true;
+      }
+      try {
+        const body = write ? await readJsonBody(req, 1024) : undefined;
+        sendJson(res, 200, await weeklyBallot(db, member?.id ?? null, body));
+      } catch (err) {
+        if (!err.ballotStatus) throw err;
+        sendJson(res, err.ballotStatus, { error: err.message });
+      }
+      return true;
+    }
+
+    if (pathname === '/api/member/qiaoqiao-pet') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!['GET', 'POST'].includes(req.method)) {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return true;
+      }
+      const member = await getMemberFromReq(req);
+      if (!member) {
+        sendJson(res, 401, { error: '请先登录水友账号' });
+        return true;
+      }
+      if (!checkRateLimit('m:' + member.id, 'qiaoqiao_pet', 120, 60000)) {
+        sendJson(res, 429, { error: '请稍后再操作' });
+        return true;
+      }
+      try {
+        const pet = req.method === 'GET'
+          ? await readPet(db, member.id, url.searchParams.get('journal') === '1')
+          : await actOnPet(db, member.id, await readJsonBody(req, 8192));
+        sendJson(res, 200, pet);
+      } catch (err) {
+        if (!err.petStatus) throw err;
+        sendJson(res, err.petStatus, { error: err.message });
+      }
+      return true;
+    }
+
     if (pathname === '/api/member/me' && req.method === 'GET') {
       const [member, admin, policy] = await Promise.all([
         getMemberFromReq(req),
@@ -2401,7 +4291,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       ]);
       sendJson(res, 200, {
         logged_in: Boolean(member),
-        member: member ? sanitizeMember(member) : null,
+        member: member ? {...sanitizeMember(member), cosmetics:(await db.qAll('SELECT item_id, category FROM member_cosmetics WHERE member_id = ? AND equipped = 1', member.id)).filter(x=>shopCatalog.some(item=>item.id===x.item_id))} : null,
         is_super_admin: Boolean(admin && admin.role === 'super_admin'),
         is_admin: Boolean(admin),
         revenue_policy: policy,
@@ -2782,35 +4672,26 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
                    leaderboard_visibility, profile_public, created_at, last_login_at`,
         vis, profilePublic, Date.now(), member.id
       );
-      invalidatePrivacyState({ clearHome: true });
+      invalidatePrivacyState({ displayUid: updated?.huya_uid, clearHome: true });
       sendJson(res, 200, { ok: true, member: sanitizeMember(updated) });
       return true;
     }
 
     // ===== 公开接口 =====
+    if (pathname === '/api/cosmos/site-notice' && req.method === 'GET') {
+      const notice = publicSiteNotice(await getSiteNotice());
+      sendJson(res, 200, { notice }, { 'Cache-Control': 'public, max-age=15' });
+      return true;
+    }
+
     if (pathname === '/api/cosmos/home' && req.method === 'GET') {
-      const visitPromise = recordSiteVisit(req, ip).catch(() => {});
-      const nowMs = Date.now();
-      const age = nowMs - homeCacheAt;
-      const startRefresh = () => {
-        if (!homeInFlight) {
-          homeInFlight = buildCosmosHome()
-            .then((obj) => {
-              homeCacheStr = JSON.stringify(obj);
-              homeCacheAt = Date.now();
-              return homeCacheStr;
-            })
-            .finally(() => { homeInFlight = null; });
-        }
-        return homeInFlight;
-      };
-      if (!homeCacheStr || age > 180000) {
-        await visitPromise;
-        await startRefresh();
-      } else if (age > 8000) {
-        startRefresh().catch(() => {});
-      }
-      sendJson(res, 200, homeCacheStr);
+      const visit = recordSiteVisit(req, ip).catch(() => {});
+      const day = beijingDayStr(Date.now());
+      const { payload } = await homeCache.get(day, 8000, async () => {
+        await visit;
+        return buildCosmosHome();
+      }, { stale:172000, hardUntil:liveExpiry });
+      sendJson(res, 200, payload);
       return true;
     }
 
@@ -2826,11 +4707,123 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       return true;
     }
 
+    const interactionPost = pathname.match(/^\/api\/cosmos\/star\/([a-z0-9_-]+)\/(checkin|clip-like|vote)$/i);
+    if (interactionPost && req.method === 'POST') {
+      const slug = interactionPost[1].toLowerCase();
+      const action = interactionPost[2].toLowerCase();
+      if (!INTERACTION_STARS.has(slug) || !STAR_BY_SLUG.has(slug)) {
+        sendJson(res, 404, { error: 'interactions not enabled' });
+        return true;
+      }
+      const { ban } = await checkIpBanned(ip);
+      if (ban) { sendJson(res, 403, { error: '当前网络已被临时限制操作' }); return true; }
+      if (!checkRateLimit(ip, `star_${action}`, 60, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '操作太频繁啦，请稍后再试' });
+        return true;
+      }
+      const body = await readJsonBody(req, 4 * 1024);
+      const { voterKey, setCookie } = await resolveVoter(req, true);
+      const headers = { 'Cache-Control': 'private, no-store', ...(setCookie ? { 'Set-Cookie': setCookie } : {}) };
+      const nowMs = Date.now();
+      const dayKey = beijingDayStr(nowMs);
+
+      if (action === 'checkin') {
+        const reqDate = safeStr(body.date, 16);
+        const side = safeStr(body.side, 8);
+        if (reqDate !== dayKey || (side !== 'love' && side !== 'devil')) {
+          sendJson(res, 400, { error: '打卡参数无效或日期已跨天，请刷新重试' }, headers);
+          return true;
+        }
+        await db.qRun(
+          `INSERT INTO star_checkins (star_slug, day_key, voter_key, side, created_at)
+           VALUES (?, ?, ?, ?, ?) ON CONFLICT (star_slug, day_key, voter_key) DO NOTHING`,
+          slug, dayKey, voterKey, side, nowMs
+        );
+        invalidateInteractionsCache(slug);
+        const [mine, rows] = await Promise.all([
+          db.qGet('SELECT side FROM star_checkins WHERE star_slug = ? AND day_key = ? AND voter_key = ?', slug, dayKey, voterKey),
+          db.qAll('SELECT side, COUNT(*)::int AS c FROM star_checkins WHERE star_slug = ? AND day_key = ? GROUP BY side', slug, dayKey),
+        ]);
+        let love = 0, devil = 0;
+        for (const r of rows) {
+          if (r.side === 'love') love = Number(r.c) || 0;
+          else if (r.side === 'devil') devil = Number(r.c) || 0;
+        }
+        sendJson(res, 200, { ok: true, date: dayKey, side: mine?.side || side, love, devil }, headers);
+        return true;
+      }
+
+      if (action === 'clip-like') {
+        const clipKey = safeStr(body.clip, 24);
+        if (!CLIP_KEY_RE.test(clipKey)) {
+          sendJson(res, 400, { error: '切片编号无效' }, headers);
+          return true;
+        }
+        await db.qRun(
+          `INSERT INTO star_clip_likes (star_slug, clip_key, voter_key, created_at)
+           VALUES (?, ?, ?, ?) ON CONFLICT (star_slug, clip_key, voter_key) DO NOTHING`,
+          slug, clipKey, voterKey, nowMs
+        );
+        invalidateInteractionsCache(slug);
+        const row = await db.qGet('SELECT COUNT(*)::int AS c FROM star_clip_likes WHERE star_slug = ? AND clip_key = ?', slug, clipKey);
+        sendJson(res, 200, { ok: true, clip: clipKey, liked: true, likes: Number(row?.c) || 0 }, headers);
+        return true;
+      }
+
+      if (action === 'vote') {
+        const targetKey = safeStr(body.key, 48);
+        const rawVote = body.vote;
+        const vote = rawVote === null ? null : (rawVote === 'up' || rawVote === 'down' ? rawVote : undefined);
+        if (!VOTE_KEY_RE.test(targetKey) || vote === undefined) {
+          sendJson(res, 400, { error: '投票参数无效' }, headers);
+          return true;
+        }
+        let baseLikes = 0;
+        if (targetKey.startsWith('wish:')) {
+          const wishId = Number(targetKey.slice(5));
+          const row = await db.qGet("SELECT likes FROM wall_notes WHERE id = ? AND star_slug = ? AND status = 'approved'", wishId, slug);
+          if (!row) { sendJson(res, 404, { error: '许愿记录不存在' }, headers); return true; }
+          baseLikes = Math.max(0, Number(row.likes) || 0);
+        } else if (targetKey.startsWith('meme:')) {
+          const memeId = Number(targetKey.slice(5));
+          const row = await db.qGet("SELECT id FROM memes WHERE id = ? AND star_slug = ? AND status = 'approved'", memeId, slug);
+          if (!row) { sendJson(res, 404, { error: '梗词条不存在' }, headers); return true; }
+        }
+        if (vote === null) {
+          await db.qRun('DELETE FROM star_votes WHERE star_slug = ? AND target_key = ? AND voter_key = ?', slug, targetKey, voterKey);
+        } else {
+          await db.qRun(
+            `INSERT INTO star_votes (star_slug, target_key, voter_key, vote, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (star_slug, target_key, voter_key) DO UPDATE SET vote = EXCLUDED.vote, updated_at = EXCLUDED.updated_at`,
+            slug, targetKey, voterKey, vote, nowMs
+          );
+        }
+        invalidateInteractionsCache(slug);
+        const rows = await db.qAll('SELECT vote, COUNT(*)::int AS c FROM star_votes WHERE star_slug = ? AND target_key = ? GROUP BY vote', slug, targetKey);
+        let up = 0, down = 0;
+        for (const r of rows) {
+          if (r.vote === 'up') up = Number(r.c) || 0;
+          else if (r.vote === 'down') down = Number(r.c) || 0;
+        }
+        sendJson(res, 200, { ok: true, key: targetKey, vote, likes: baseLikes + up, dislikes: down }, headers);
+        return true;
+      }
+    }
+
     const ms = pathname.match(/^\/api\/cosmos\/star\/([a-z0-9_-]+)$/i);
     if (ms && req.method === 'GET') {
       recordSiteVisit(req, ip).catch(() => {});
-      const detail = await buildStarDetail(ms[1]);
+      const slug = ms[1].toLowerCase();
+      const entry = await starCache.get(beijingDayStr(Date.now()) + '/' + slug, 30000,
+        () => buildStarDetail(slug), { hardUntil:liveExpiry });
+      const detail = entry?.detail;
       if (!detail) { sendJson(res, 404, { error: 'star not found' }); return true; }
+      if (INTERACTION_STARS.has(slug)) {
+        const interactions = await buildStarInteractions(slug, detail, req);
+        sendJson(res, 200, { ...detail, interactions }, { 'Cache-Control': 'private, no-store' });
+        return true;
+      }
       sendJson(res, 200, detail);
       return true;
     }
@@ -2859,12 +4852,46 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       if (!STAR_BY_SLUG.has(slug)) { sendJson(res, 400, { error: '无效的主播星球' }); return true; }
       if (!nick || nick.length < 1) { sendJson(res, 400, { error: '请填写你的昵称' }); return true; }
       if (!content || content.length < 2) { sendJson(res, 400, { error: '应援留言至少写 2 个字哦' }); return true; }
+      const coreText = content.replace(/[\s\p{P}\p{S}]+/gu, '');
+      const isCheerNumber = /^(?:6{3,16}|23{2,12}|520|521|1314|888|999)$/.test(coreText);
+      const isCheerPhrase = isCheerNumber || /^(?:[哈呵嘿嘻啊呀呜冲牛赞强帅美爱6]{2,16}|(?:加油|冲鸭|好耶|太强了|牛牛){2,6})$/u.test(coreText);
+      if (!coreText || (/^\d+$/.test(coreText) && !isCheerNumber)) {
+        sendJson(res, 400, { error: '请写一句真实的应援内容，不能是纯数字或标点符号哦' });
+        return true;
+      }
+      if (!isCheerPhrase) {
+        // 放行常见笑声/应援字（如 哈哈哈哈哈、66666），仅拦截超长刷屏或无意义字符重复
+        if (/(.)\1{15,}/u.test(content) || /([^哈呵嘿嘻啊呀呜冲牛赞强帅美爱6])\1{7,}/u.test(content)) {
+          sendJson(res, 400, { error: '请不要连续重复刷同一个字或符号哦' });
+          return true;
+        }
+        const coreChars = Array.from(coreText);
+        const nonCheerChars = coreChars.filter((ch) => !/[哈呵嘿嘻啊呀呜冲牛赞强帅美爱6]/u.test(ch));
+        if ((nonCheerChars.length >= 8 && new Set(nonCheerChars).size <= 1) || (coreChars.length >= 16 && new Set(coreChars).size <= 2)) {
+          sendJson(res, 400, { error: '应援内容重复度过高啦，换句真诚的话吧' });
+          return true;
+        }
+      }
       const safeCheck = checkSubmissionSafety([nick, content], { allowUrl: false });
       if (!safeCheck.ok) { sendJson(res, 400, { error: safeCheck.error }); return true; }
-      const info = await db.qRun(`
+      const nowMs = Date.now();
+      const dupRow = await db.qGet(
+        `SELECT id FROM wall_notes
+         WHERE (star_slug = ? OR ip_hash = ?)
+           AND LOWER(content) = LOWER(?)
+           AND created_at >= ?
+           AND status <> 'rejected'
+         LIMIT 1`,
+        slug, ipHash, content, nowMs - 60 * 1000
+      );
+      if (dupRow) {
+        sendJson(res, 429, { error: '刚刚已经发过同样的应援啦，请 60 秒后再试' });
+        return true;
+      }
+      const info = await insertSubmission(db, slug, memberId, 'note', `
         INSERT INTO wall_notes (star_slug, nick, huya_uid, content, pinned, likes, status, ip_hash, member_id, member_verified, created_at)
         VALUES (?, ?, ?, ?, 0, 0, 'approved', ?, ?, ?, ?) RETURNING id
-      `, slug, nick, huyaUid, content, ipHash, memberId, memberVerified, Date.now());
+      `, slug, nick, huyaUid, content, ipHash, memberId, memberVerified, nowMs);
       invalidateHomeCache();
       sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, message: '留言已发布，已立刻挂上应援墙！' });
       return true;
@@ -2896,7 +4923,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       if (!term || !meaning) { sendJson(res, 400, { error: '请填写梗名和解释' }); return true; }
       const safeCheck = checkSubmissionSafety([term, meaning, example, authorNick], { allowUrl: false });
       if (!safeCheck.ok) { sendJson(res, 400, { error: safeCheck.error }); return true; }
-      const info = await db.qRun(`
+      const info = await insertSubmission(db, slug, memberId, 'submit', `
         INSERT INTO memes (star_slug, term, meaning, category, example, author_nick, status, ip_hash, member_id, member_verified, created_at)
         VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?) RETURNING id
       `, slug, term, meaning, category, example, authorNick, ipHash, memberId, memberVerified, Date.now());
@@ -2911,10 +4938,6 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         sendJson(res, 403, { error: '当前网络已被管理员临时限制投稿（24小时内），请文明发言' });
         return true;
       }
-      if (!checkRateLimit(ip, 'cosmos_submit', 8, 10 * 60 * 1000)) {
-        sendJson(res, 429, { error: '投稿太频繁啦，请稍后再试' });
-        return true;
-      }
       const body = await readJsonBody(req, MAX_JSON_BODY);
       const member = await getMemberFromReq(req);
       const memberId = member ? member.id : 0;
@@ -2922,7 +4945,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       const slug = safeStr(body.star_slug, 32).toLowerCase();
       const title = safeStr(body.title, 80);
       const clipUrl = safeHttpUrl(body.url);
-      const duration = safeStr(body.duration, 16);
+      let duration = safeStr(body.duration, 16);
       const tags = safeStr(body.tags, 60);
       const authorNick = memberVerified === 1
         ? safeStr(member.huya_nick || member.display_name || member.username, 24)
@@ -2931,19 +4954,55 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       if (!title || !clipUrl) { sendJson(res, 400, { error: '请填写切片标题与有效的 B站/抖音/虎牙 链接' }); return true; }
       const safeCheck = checkSubmissionSafety([title, tags, authorNick], { allowUrl: true });
       if (!safeCheck.ok) { sendJson(res, 400, { error: safeCheck.error }); return true; }
+
+      const bvid = extractBvidFromUrl(clipUrl);
+      const dupRow = bvid
+        ? await db.qGet("SELECT id FROM clips WHERE star_slug = ? AND bvid = ? AND status != 'rejected' LIMIT 1", slug, bvid)
+        : await db.qGet("SELECT id FROM clips WHERE star_slug = ? AND url = ? AND status != 'rejected' LIMIT 1", slug, clipUrl);
+      if (dupRow) {
+        sendJson(res, 409, { error: '该切片已经收录过啦，无需重复投稿' });
+        return true;
+      }
+
+      // 切片独立分级限流：游客 IP 6次/10分；普通登录会员 20次/10分；已绑定虎牙认证会员 40次/10分
+      const rlKey = memberId > 0 ? `m:${memberId}` : ip;
+      const rlMax = memberVerified === 1 ? 40 : (memberId > 0 ? 20 : 6);
+      const rl = rateLimitDetailed(rlKey, 'cosmos_submit_clip', rlMax, 10 * 60 * 1000);
+      if (!rl.ok) {
+        const waitSec = Math.max(1, Number(rl.retryAfterSec) || 60);
+        sendJson(res, 429, {
+          error: `切片投稿太频繁啦，请等待 ${waitSec} 秒后再继续投稿`,
+          retry_after_sec: waitSec,
+        }, { 'Retry-After': String(waitSec) });
+        return true;
+      }
+
       let coverUrl = safeImageUrl(body.cover_url);
       if (!coverUrl && body.cover_data) {
         const up = saveUploadedImage(body.cover_data);
         if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
         coverUrl = up.url;
       }
+      let playCount = 0;
+      let pubTs = 0;
+      let description = '';
+      if (bvid && !coverUrl) {
+        const brief = await biliEngine.fetchVideoBrief(bvid);
+        if (brief) {
+          if (brief.cover_url) coverUrl = brief.cover_url;
+          if (!duration && brief.duration) duration = brief.duration;
+          if (brief.play_count > 0) playCount = brief.play_count;
+          if (brief.pub_ts > 0) pubTs = brief.pub_ts;
+          if (brief.description) description = brief.description;
+        }
+      }
       const platform = safeStr(body.platform, 20) || detectPlatform(clipUrl);
-      const info = await db.qRun(`
-        INSERT INTO clips (star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick, status, ip_hash, member_id, member_verified, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'approved', ?, ?, ?, ?) RETURNING id
-      `, slug, title, platform, clipUrl, coverUrl, duration, tags, authorNick, ipHash, memberId, memberVerified, Date.now());
+      const info = await insertSubmission(db, slug, memberId, 'submit', `
+        INSERT INTO clips (star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick, status, bvid, description, play_count, pub_ts, source, ip_hash, member_id, member_verified, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'approved', ?, ?, ?, ?, 'manual', ?, ?, ?, ?) RETURNING id
+      `, slug, title, platform, clipUrl, coverUrl, duration, tags, authorNick, bvid, description, playCount, pubTs, ipHash, memberId, memberVerified, Date.now());
       invalidateHomeCache();
-      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, message: '名场面切片已发布，已立刻上架！' });
+      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, bvid, message: '名场面切片已发布，已立刻上架！' });
       return true;
     }
 
@@ -2985,7 +5044,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         imageUrl = safeImageUrl(body.image_url);
       }
       if (!imageUrl) { sendJson(res, 400, { error: '请上传图片文件' }); return true; }
-      const info = await db.qRun(`
+      const info = await insertSubmission(db, slug, memberId, 'submit', `
         INSERT INTO gallery_items (star_slug, kind, title, image_url, aspect, tags, author_nick, source_url, status, ip_hash, member_id, member_verified, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?) RETURNING id
       `, slug, kind, title, imageUrl, aspect, tags, authorNick, sourceUrl, ipHash, memberId, memberVerified, Date.now());
@@ -3091,6 +5150,173 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       return true;
     }
 
+    // ===== 牛币运营后台：仅总站长可查看与调整，所有调整必须带幂等请求号 =====
+    if (pathname === '/api/admin/coins/overview' && req.method === 'GET') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理牛币账本' }); return true; }
+      const [summary, top, recent] = await Promise.all([
+        db.qGet(`
+          SELECT COUNT(*) AS wallet_count, COALESCE(SUM(balance),0) AS total_balance,
+                 COALESCE(SUM(total_earned),0) AS total_earned,
+                 COALESCE(SUM(total_spent),0) AS total_spent
+          FROM member_wallets
+        `),
+        db.qAll(`
+          SELECT u.id, u.username, u.display_name, w.balance, w.total_earned, w.total_spent
+          FROM member_wallets w JOIN member_users u ON u.id = w.member_id
+          WHERE u.disabled = 0 ORDER BY w.balance DESC, w.total_earned DESC LIMIT 10
+        `),
+        db.qAll(`
+          SELECT t.id, t.member_id, u.username, u.display_name, t.delta, t.balance_after,
+                 t.kind, t.title, t.created_at
+          FROM member_wallet_transactions t JOIN member_users u ON u.id = t.member_id
+          ORDER BY t.id DESC LIMIT 20
+        `),
+      ]);
+      sendJson(res, 200, {
+        summary: {
+          wallet_count: Number(summary && summary.wallet_count) || 0,
+          total_balance: Number(summary && summary.total_balance) || 0,
+          total_earned: Number(summary && summary.total_earned) || 0,
+          total_spent: Number(summary && summary.total_spent) || 0,
+        },
+        top: top.map(r => ({ member_id: Number(r.id), username: r.username, display_name: r.display_name,
+          balance: Number(r.balance) || 0, total_earned: Number(r.total_earned) || 0, total_spent: Number(r.total_spent) || 0 })),
+        recent: recent.map(r => ({ ...r, member_id: Number(r.member_id), delta: Number(r.delta),
+          balance_after: Number(r.balance_after), created_at: Number(r.created_at) })),
+      });
+      return true;
+    }
+
+    if (pathname === '/api/admin/coins/adjust' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可调整牛币' }); return true; }
+      if (!checkRateLimit('admin:' + admin.id, 'coin_adjust', 30, 60 * 60 * 1000)) {
+        sendJson(res, 429, { error: '牛币调整操作过于频繁，请稍后再试' }); return true;
+      }
+      const body = await readJsonBody(req, 8 * 1024);
+      const memberId = Number(body.member_id);
+      const delta = Number(body.delta);
+      const reason = safeStr(body.reason, 80);
+      const requestId = String(body.request_id || '').trim();
+      if (!Number.isSafeInteger(memberId) || memberId <= 0 ||
+          !Number.isSafeInteger(delta) || delta === 0 || Math.abs(delta) > 100000 ||
+          !reason || !/^[a-zA-Z0-9_-]{12,80}$/.test(requestId)) {
+        sendJson(res, 400, { error: '请填写有效会员、非零整数牛币数量（最多 100000）、原因和唯一请求编号' }); return true;
+      }
+      const target = await db.qGet('SELECT id, username FROM member_users WHERE id = ? AND disabled = 0', memberId);
+      if (!target) { sendJson(res, 404, { error: '会员不存在或已停用' }); return true; }
+      const nowMs = Date.now();
+      const result = await db.withTx(async tx => {
+        const ref = 'admin-adjust:' + requestId;
+        await tx.qRun('INSERT INTO member_wallets (member_id, balance, total_earned, total_spent, updated_at) VALUES (?, 0, 0, 0, ?) ON CONFLICT (member_id) DO NOTHING', memberId, nowMs);
+        const wallet = await tx.qGet('SELECT balance FROM member_wallets WHERE member_id = ? FOR UPDATE', memberId);
+        // 先锁会员钱包再查幂等键，避免并发重复请求同时通过预检查。
+        const duplicate = await tx.qGet('SELECT id FROM member_wallet_transactions WHERE member_id = ? AND reference_key = ?', memberId, ref);
+        const before = Number(wallet && wallet.balance) || 0;
+        if (duplicate) return { duplicate: true, balance: before };
+        const after = before + delta;
+        if (after < 0) return { error: '扣除失败：会员牛币余额不足', status: 400, balance: before };
+        await tx.qRun(`
+          UPDATE member_wallets SET balance = ?, total_earned = total_earned + ?,
+            total_spent = total_spent + ?, updated_at = ? WHERE member_id = ?
+        `, after, Math.max(delta, 0), Math.max(-delta, 0), nowMs, memberId);
+        await tx.qRun(`
+          INSERT INTO member_wallet_transactions
+            (member_id, delta, balance_after, kind, title, reference_key, created_at)
+          VALUES (?, ?, ?, 'admin_adjust', ?, ?, ?)
+        `, memberId, delta, after, '管理员调整：' + reason, ref, nowMs);
+        // 将审计记录与钱包变更放在同一事务中，确保账本调整不会无审计落库。
+        await tx.qRun(`
+          INSERT INTO audit_logs
+            (admin_id, admin_name, action, target_type, target_id, detail, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `, admin.id, admin.display_name || admin.username, 'adjust_member_coins',
+          'member_user', String(memberId),
+          safeStr(target.username + ': delta=' + delta + ', reason=' + reason + ', request=' + requestId, 240),
+          nowMs);
+        return { balance: after, previous_balance: before };
+      });
+      if (result.error) { sendJson(res, result.status || 400, result); return true; }
+      if (!result.duplicate) coinLbCache.clear();
+      sendJson(res, 200, { ok: true, duplicate: Boolean(result.duplicate), member_id: memberId,
+        delta: result.duplicate ? 0 : delta, balance: result.balance, message: result.duplicate ? '该请求已处理，未重复记账' : '牛币调整成功' });
+      return true;
+    }
+
+    const songCreate = pathname.match(/^\/api\/admin\/star\/([a-z0-9_-]+)\/songs$/i);
+    if (songCreate && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可上传歌曲' }); return true; }
+      const slug = songCreate[1].toLowerCase();
+      if (!STAR_BY_SLUG.has(slug)) { sendJson(res, 404, { error: 'star not found' }); return true; }
+      if (!checkRateLimit('admin:' + admin.id, 'song_upload', 10, 10 * 60 * 1000)) {
+        sendJson(res, 429, { error: '歌曲上传过于频繁，请稍后再试' });
+        return true;
+      }
+      const title = safeStr(url.searchParams.get('title'), 80);
+      const artist = safeStr(url.searchParams.get('artist'), 60);
+      const displayDate = safeStr(url.searchParams.get('date'), 20);
+      if (!title) { sendJson(res, 400, { error: '请填写歌曲标题' }); return true; }
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      if (!ct.includes('audio/mpeg') && !ct.includes('audio/mp3')) {
+        sendJson(res, 400, { error: '请使用 MP3 二进制流上传（上限 8MB）' });
+        return true;
+      }
+      const up = await streamUploadedAudio(req, MAX_AUDIO_BYTES);
+      if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
+      const now = Date.now();
+      const created = await db.withTx(async (tx) => {
+        const existing = await tx.qGet('SELECT COUNT(*) AS c FROM daily_songs WHERE star_slug = ?', slug);
+        const active = Number(existing && existing.c) > 0 ? 0 : 1;
+        const row = await tx.qRun(`
+          INSERT INTO daily_songs (star_slug, title, artist, display_date, audio_url, active, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+        `, slug, title, artist, displayDate, up.url, active, now, now);
+        return { id: Number(row.lastInsertRowid), active };
+      });
+      invalidateSongsCache(slug);
+      await addAudit(admin, 'create_song', 'daily_song', created.id, `${slug}:${title}`);
+      sendJson(res, 201, { ok: true, id: created.id, active: created.active, audio_url: up.url, bytes: up.bytes });
+      return true;
+    }
+
+    const songActive = pathname.match(/^\/api\/admin\/star\/([a-z0-9_-]+)\/songs\/(\d+)\/active$/i);
+    if (songActive && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可切换今日歌曲' }); return true; }
+      const slug = songActive[1].toLowerCase();
+      const id = Number(songActive[2]);
+      if (!STAR_BY_SLUG.has(slug)) { sendJson(res, 404, { error: 'star not found' }); return true; }
+      const row = await db.qGet('SELECT id FROM daily_songs WHERE id = ? AND star_slug = ?', id, slug);
+      if (!row) { sendJson(res, 404, { error: '歌曲不存在' }); return true; }
+      await db.withTx(async (tx) => {
+        await tx.qRun('UPDATE daily_songs SET active = 0, updated_at = ? WHERE star_slug = ?', Date.now(), slug);
+        await tx.qRun('UPDATE daily_songs SET active = 1, updated_at = ? WHERE id = ? AND star_slug = ?', Date.now(), id, slug);
+      });
+      invalidateSongsCache(slug);
+      await addAudit(admin, 'activate_song', 'daily_song', id, slug);
+      sendJson(res, 200, { ok: true, id });
+      return true;
+    }
+
+    const songDelete = pathname.match(/^\/api\/admin\/star\/([a-z0-9_-]+)\/songs\/(\d+)$/i);
+    if (songDelete && req.method === 'DELETE') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可删除歌曲' }); return true; }
+      const slug = songDelete[1].toLowerCase();
+      const id = Number(songDelete[2]);
+      if (!STAR_BY_SLUG.has(slug)) { sendJson(res, 404, { error: 'star not found' }); return true; }
+      const row = await db.qGet('SELECT audio_url FROM daily_songs WHERE id = ? AND star_slug = ?', id, slug);
+      if (!row) { sendJson(res, 404, { error: '歌曲不存在' }); return true; }
+      await db.qRun('DELETE FROM daily_songs WHERE id = ? AND star_slug = ?', id, slug);
+      const fileName = String(row.audio_url || '').replace(/^\/uploads\//, '');
+      if (/^[a-z0-9_-]+\.mp3$/i.test(fileName)) {
+        try { fs.unlinkSync(path.join(uploadsDir, fileName)); } catch {}
+      }
+      const next = await db.qGet('SELECT id FROM daily_songs WHERE star_slug = ? ORDER BY created_at DESC LIMIT 1', slug);
+      if (next) await db.qRun('UPDATE daily_songs SET active = 1, updated_at = ? WHERE id = ?', Date.now(), next.id);
+      invalidateSongsCache(slug);
+      await addAudit(admin, 'delete_song', 'daily_song', id, slug);
+      sendJson(res, 200, { ok: true, id });
+      return true;
+    }
+
     // 上传图片（管理员直传）
     if (pathname === '/api/admin/upload' && req.method === 'POST') {
       const body = await readJsonBody(req, MAX_JSON_BODY);
@@ -3100,31 +5326,32 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       return true;
     }
 
-    // 投稿巡检与收件箱（支持待审核历史稿件 + 最新自动上架巡检流 + 已下架恢复）
+    // 投稿巡检与收件箱（支持待审核历史稿件 + 最新自动上架巡检流 + 已下架恢复；分批查询 + SQL 聚合避免全表拉取）
     if (pathname === '/api/admin/pending' && req.method === 'GET') {
       const filt = (rows) => rows.filter((r) => canManageStar(admin, r.star_slug));
-      const [
-        pNotes, pMemes, pClips, pGal,
-        rNotes, rGal, rMemes, rClips,
-        tNotes, tGal, tMemes, tClips,
-        aNotes, aMemes, aClips, aGal,
-      ] = await Promise.all([
+      const [pNotes, pMemes, pClips, pGal] = await Promise.all([
         db.qAll("SELECT * FROM wall_notes WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
         db.qAll("SELECT * FROM memes WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
         db.qAll("SELECT * FROM clips WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
         db.qAll("SELECT * FROM gallery_items WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
+      ]);
+      const [rNotes, rGal, rMemes, rClips] = await Promise.all([
         db.qAll("SELECT * FROM wall_notes WHERE status = 'approved' ORDER BY created_at DESC LIMIT 40"),
         db.qAll("SELECT * FROM gallery_items WHERE status = 'approved' ORDER BY created_at DESC LIMIT 40"),
         db.qAll("SELECT * FROM memes WHERE status = 'approved' ORDER BY created_at DESC LIMIT 30"),
         db.qAll("SELECT * FROM clips WHERE status = 'approved' AND COALESCE(source, '') != 'bili_auto' ORDER BY created_at DESC LIMIT 30"),
+      ]);
+      const [tNotes, tGal, tMemes, tClips] = await Promise.all([
         db.qAll("SELECT * FROM wall_notes WHERE status = 'rejected' ORDER BY created_at DESC LIMIT 20"),
         db.qAll("SELECT * FROM gallery_items WHERE status = 'rejected' ORDER BY created_at DESC LIMIT 20"),
         db.qAll("SELECT * FROM memes WHERE status = 'rejected' ORDER BY created_at DESC LIMIT 20"),
         db.qAll("SELECT * FROM clips WHERE status = 'rejected' ORDER BY created_at DESC LIMIT 20"),
-        db.qAll("SELECT star_slug FROM wall_notes WHERE status = 'approved'"),
-        db.qAll("SELECT star_slug FROM memes WHERE status = 'approved'"),
-        db.qAll("SELECT star_slug FROM clips WHERE status = 'approved'"),
-        db.qAll("SELECT star_slug FROM gallery_items WHERE status = 'approved'"),
+      ]);
+      const [aNotes, aMemes, aClips, aGal] = await Promise.all([
+        db.qAll("SELECT star_slug, COUNT(*)::int AS c FROM wall_notes WHERE status = 'approved' GROUP BY star_slug"),
+        db.qAll("SELECT star_slug, COUNT(*)::int AS c FROM memes WHERE status = 'approved' GROUP BY star_slug"),
+        db.qAll("SELECT star_slug, COUNT(*)::int AS c FROM clips WHERE status = 'approved' GROUP BY star_slug"),
+        db.qAll("SELECT star_slug, COUNT(*)::int AS c FROM gallery_items WHERE status = 'approved' GROUP BY star_slug"),
       ]);
       const notes = filt(pNotes);
       const memes = filt(pMemes);
@@ -3145,9 +5372,12 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         ...tagType(filt(tClips), 'clip'),
       ].sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0)).slice(0, 30);
 
-      const approvedCount = filt(aNotes).length + filt(aMemes).length + filt(aClips).length + filt(aGal).length;
+      const sumManaged = (rows) => filt(rows).reduce((acc, r) => acc + (Number(r.c) || 0), 0);
+      const approvedCount = sumManaged(aNotes) + sumManaged(aMemes) + sumManaged(aClips) + sumManaged(aGal);
       const [activeBans, hiddenUids, biliSync] = await Promise.all([
-        db.qAll('SELECT ip_hash, reason, banned_by, expires_at, created_at FROM banned_ips WHERE expires_at > ? ORDER BY created_at DESC LIMIT 40', Date.now()),
+        admin.role === 'super_admin'
+          ? db.qAll('SELECT ip_hash, reason, banned_by, expires_at, created_at FROM banned_ips WHERE expires_at > ? ORDER BY created_at DESC LIMIT 40', Date.now())
+          : Promise.resolve([]),
         admin.role === 'super_admin'
           ? db.qAll('SELECT uid, nick, reason, added_by, created_at FROM hidden_uids ORDER BY created_at DESC LIMIT 100')
           : Promise.resolve([]),
@@ -3196,6 +5426,61 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       invalidatePrivacyState({ clearHome: true, bumpEpoch: true });
       await addAudit(admin, 'unhide_uid', 'privacy', uid, '取消隐私隐藏');
       sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // 总站长专属：全站顶部公告栏（首页 / 与数据中心 /data 同步展示）
+    if (pathname === '/api/admin/site-notice' && req.method === 'GET') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可查看全站公告设置' }); return true; }
+      const notice = await getSiteNotice();
+      sendJson(res, 200, { notice });
+      return true;
+    }
+
+    if (pathname === '/api/admin/site-notice' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可修改全站公告' }); return true; }
+      const body = await readJsonBody(req, 16 * 1024);
+      const rawTone = String(body.tone || 'info').trim();
+      if (!SITE_NOTICE_TONES.has(rawTone)) {
+        sendJson(res, 400, { error: '无效的公告样式，仅支持 info、warn 或 alert' });
+        return true;
+      }
+      const rawLink = String(body.link ?? '').trim();
+      const cleanLink = sanitizeNoticeLink(rawLink);
+      if (rawLink && !cleanLink) {
+        sendJson(res, 400, { error: '跳转链接仅支持站内路径（/ 或 #）或 http(s):// 链接' });
+        return true;
+      }
+      const text = safeStr(body.text, 240);
+      const enabled = Boolean(body.enabled);
+      if (enabled && !text) {
+        sendJson(res, 400, { error: '开启公告时请填写公告正文' });
+        return true;
+      }
+      const next = normalizeSiteNotice({
+        enabled,
+        tone: rawTone,
+        tag: safeStr(body.tag, 20) || '全站公告',
+        text,
+        link: cleanLink,
+        link_text: safeStr(body.link_text, 24),
+        dismissible: body.dismissible !== false,
+        updated_at: Date.now(),
+        updated_by: admin.display_name || admin.username || 'admin',
+      });
+      await db.qRun(
+        "INSERT INTO meta (key, value) VALUES ('site_notice', ?) ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value",
+        JSON.stringify(next)
+      );
+      await addAudit(
+        admin,
+        'update_site_notice',
+        'site',
+        'site_notice',
+        `${next.enabled ? 'on' : 'off'}|${next.tone}|${next.tag}:${next.text.slice(0, 80)}`
+      );
+      invalidateHomeCache();
+      sendJson(res, 200, { ok: true, notice: next });
       return true;
     }
 
@@ -3357,8 +5642,9 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       return true;
     }
 
-    // 管理员解封 IP / 手动清理孤儿上传文件
+    // 总站长专属：解封 IP / 手动清理全站孤儿上传文件
     if (pathname === '/api/admin/bans/unban' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可解封 IP' }); return true; }
       const body = await readJsonBody(req, 16 * 1024);
       const ipHash = safeStr(body.ip_hash, 32);
       if (!ipHash) { sendJson(res, 400, { error: 'ip_hash required' }); return true; }
@@ -3369,6 +5655,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     }
 
     if (pathname === '/api/admin/uploads/cleanup' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可清理全站孤儿图片' }); return true; }
       const result = await cleanupOrphanUploads(5 * 60 * 1000);
       await addAudit(admin, 'cleanup_uploads', 'uploads', 'all', `removed=${result.removed} freed=${result.freed_bytes}B`);
       sendJson(res, 200, { ok: true, ...result });
@@ -3399,12 +5686,23 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
           await db.qRun('INSERT INTO bili_blocked (star_slug, bvid, created_at) VALUES (?, ?, ?) ON CONFLICT (star_slug, bvid) DO NOTHING', item.star_slug, item.bvid, Date.now());
         }
       } else if (action === 'delete') {
+        if (admin.role !== 'super_admin') {
+          sendJson(res, 403, { error: '仅总站长可彻底删除内容，分站管理员请使用「下架」移入回收站' });
+          return true;
+        }
         await db.qRun(`DELETE FROM ${tbl} WHERE id = ?`, id);
         if (tbl === 'clips' && item.bvid) {
           await db.qRun('INSERT INTO bili_blocked (star_slug, bvid, created_at) VALUES (?, ?, ?) ON CONFLICT (star_slug, bvid) DO NOTHING', item.star_slug, item.bvid, Date.now());
         }
       } else if (action === 'ban_ip_24h') {
+        if (admin.role !== 'super_admin') {
+          sendJson(res, 403, { error: '全站封禁 IP 仅限总站长操作，分站管理员请使用「下架」处理单站内容' });
+          return true;
+        }
         await db.qRun(`UPDATE ${tbl} SET status = 'rejected' WHERE id = ?`, id);
+        if (tbl === 'clips' && item.bvid) {
+          await db.qRun('INSERT INTO bili_blocked (star_slug, bvid, created_at) VALUES (?, ?, ?) ON CONFLICT (star_slug, bvid) DO NOTHING', item.star_slug, item.bvid, Date.now());
+        }
         const targetHash = safeStr(item.ip_hash, 32);
         if (!targetHash) {
           sendJson(res, 400, { error: '该条历史投稿未记录来源标识，已下架内容但无法封禁 IP' });
@@ -3432,6 +5730,284 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       await addAudit(admin, `moderate:${action}`, type, id, `${item.star_slug}: ${item.title || item.term || item.content || ''}`);
       invalidateHomeCache();
       sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // 全站内容统一检索与服务端分页（突破 60 / 120 条截断；分站管理员自动限定在授权站点）
+    if (pathname === '/api/admin/content' && req.method === 'GET') {
+      const typeParam = String(url.searchParams.get('type') || 'all').trim().toLowerCase();
+      const allowedTypes = ['all', 'clip', 'wall', 'gallery', 'meme'];
+      const type = allowedTypes.includes(typeParam) ? typeParam : 'all';
+      const starParam = safeStr(url.searchParams.get('star') || 'all', 32).toLowerCase();
+      const statusParam = String(url.searchParams.get('status') || 'approved').trim().toLowerCase();
+      const status = ['all', 'approved', 'rejected', 'pending'].includes(statusParam) ? statusParam : 'approved';
+      const sourceParam = String(url.searchParams.get('source') || 'all').trim().toLowerCase();
+      const source = ['all', 'bili_auto', 'manual'].includes(sourceParam) ? sourceParam : 'all';
+      const upMid = safeStr(url.searchParams.get('up_mid') || '', 24).replace(/[^\d]/g, '');
+      const q = safeStr(url.searchParams.get('q') || '', 60);
+      const page = Math.max(1, Math.min(200, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1));
+      const limit = Math.max(1, Math.min(50, Number.parseInt(url.searchParams.get('limit') || '30', 10) || 30));
+      const offset = (page - 1) * limit;
+
+      let targetSlugs = null; // null 表示全站不限
+      if (starParam && starParam !== 'all') {
+        if (!STAR_BY_SLUG.has(starParam)) { sendJson(res, 400, { error: '无效的主播筛选' }); return true; }
+        if (!canManageStar(admin, starParam)) { sendJson(res, 403, { error: '无权查看该主播内容' }); return true; }
+        targetSlugs = [starParam];
+      } else if (admin.role !== 'super_admin' && !admin.allowed_stars.includes('*')) {
+        targetSlugs = admin.allowed_stars.filter((s) => STAR_BY_SLUG.has(s));
+        if (!targetSlugs.length) {
+          sendJson(res, 200, {
+            items: [],
+            pagination: { page, limit, total: 0, total_pages: 1 },
+            counts: { clip: 0, wall: 0, gallery: 0, meme: 0, total: 0 },
+          });
+          return true;
+        }
+      }
+
+      const buildScope = (alias = '') => {
+        const prefix = alias ? `${alias}.` : '';
+        const clauses = [];
+        const params = [];
+        if (targetSlugs) {
+          clauses.push(`${prefix}star_slug IN (${targetSlugs.map(() => '?').join(',')})`);
+          params.push(...targetSlugs);
+        }
+        if (status !== 'all') {
+          clauses.push(`${prefix}status = ?`);
+          params.push(status);
+        }
+        return { clauses, params };
+      };
+
+      const decorateItem = (row, kind) => {
+        const base = { ...row, _type: kind, id: Number(row.id) };
+        if (kind === 'clip') {
+          const resolvedCover = resolveClipCoverUrl(row.cover_url || '');
+          const cv = mediaPipeline.resolveVariants(resolvedCover);
+          return { ...base, cover_url: resolvedCover, thumb_url: cv.thumb_url || resolvedCover };
+        }
+        if (kind === 'gallery') {
+          const gv = mediaPipeline.attachGalleryVariants(row);
+          return { ...base, thumb_url: gv.thumb_url || gv.preview_url || gv.image_url };
+        }
+        return base;
+      };
+
+      const buildSingleSpec = (kind) => {
+        const { clauses, params } = buildScope();
+        if (kind === 'clip') {
+          if (source === 'bili_auto') clauses.push("COALESCE(source, 'manual') = 'bili_auto'");
+          else if (source === 'manual') clauses.push("COALESCE(source, 'manual') != 'bili_auto'");
+          if (upMid) { clauses.push('up_mid = ?'); params.push(upMid); }
+          if (q) {
+            const like = `%${q}%`;
+            clauses.push('(title ILIKE ? OR author_nick ILIKE ? OR bvid ILIKE ? OR url ILIKE ? OR tags ILIKE ?)');
+            params.push(like, like, like, like, like);
+          }
+          return { table: 'clips', where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+        }
+        if (source === 'bili_auto' || upMid) {
+          return { table: null, empty: true, where: 'WHERE 1=0', params: [] };
+        }
+        if (kind === 'wall') {
+          if (q) {
+            const like = `%${q}%`;
+            clauses.push('(nick ILIKE ? OR content ILIKE ? OR huya_uid ILIKE ?)');
+            params.push(like, like, like);
+          }
+          return { table: 'wall_notes', where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+        }
+        if (kind === 'gallery') {
+          if (q) {
+            const like = `%${q}%`;
+            clauses.push('(title ILIKE ? OR author_nick ILIKE ? OR tags ILIKE ? OR kind ILIKE ?)');
+            params.push(like, like, like, like);
+          }
+          return { table: 'gallery_items', where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+        }
+        if (q) {
+          const like = `%${q}%`;
+          clauses.push('(term ILIKE ? OR meaning ILIKE ? OR category ILIKE ? OR author_nick ILIKE ?)');
+          params.push(like, like, like, like);
+        }
+        return { table: 'memes', where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+      };
+
+      const specs = {
+        clip: buildSingleSpec('clip'),
+        wall: buildSingleSpec('wall'),
+        gallery: buildSingleSpec('gallery'),
+        meme: buildSingleSpec('meme'),
+      };
+
+      const countOne = async (spec) => {
+        if (spec.empty || !spec.table) return 0;
+        const row = await db.qGet(`SELECT COUNT(*)::int AS c FROM ${spec.table} ${spec.where}`, ...spec.params);
+        return Number(row && row.c) || 0;
+      };
+
+      const [cClip, cWall, cGal, cMeme] = await Promise.all([
+        countOne(specs.clip),
+        countOne(specs.wall),
+        countOne(specs.gallery),
+        countOne(specs.meme),
+      ]);
+      const counts = { clip: cClip, wall: cWall, gallery: cGal, meme: cMeme, total: cClip + cWall + cGal + cMeme };
+
+      let items = [];
+      let total = 0;
+      if (type !== 'all') {
+        total = counts[type] || 0;
+        const spec = specs[type];
+        if (!spec.empty && spec.table && total > 0) {
+          const rows = await db.qAll(
+            `SELECT * FROM ${spec.table} ${spec.where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+            ...spec.params, limit, offset
+          );
+          items = rows.map((r) => decorateItem(r, type));
+        }
+      } else {
+        total = counts.total;
+        if (total > 0) {
+          const unionParts = [];
+          const unionParams = [];
+          if (!specs.clip.empty) {
+            unionParts.push(`SELECT 'clip'::text AS _type, id, star_slug, status, created_at FROM clips ${specs.clip.where}`);
+            unionParams.push(...specs.clip.params);
+          }
+          if (!specs.wall.empty) {
+            unionParts.push(`SELECT 'wall'::text AS _type, id, star_slug, status, created_at FROM wall_notes ${specs.wall.where}`);
+            unionParams.push(...specs.wall.params);
+          }
+          if (!specs.gallery.empty) {
+            unionParts.push(`SELECT 'gallery'::text AS _type, id, star_slug, status, created_at FROM gallery_items ${specs.gallery.where}`);
+            unionParams.push(...specs.gallery.params);
+          }
+          if (!specs.meme.empty) {
+            unionParts.push(`SELECT 'meme'::text AS _type, id, star_slug, status, created_at FROM memes ${specs.meme.where}`);
+            unionParams.push(...specs.meme.params);
+          }
+          if (unionParts.length) {
+            const pageRefs = await db.qAll(
+              `SELECT _type, id, created_at FROM (${unionParts.join(' UNION ALL ')}) u ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+              ...unionParams, limit, offset
+            );
+            const idsByType = { clip: [], wall: [], gallery: [], meme: [] };
+            for (const ref of pageRefs) {
+              if (idsByType[ref._type]) idsByType[ref._type].push(Number(ref.id));
+            }
+            const fetchByIds = async (tbl, ids) => {
+              if (!ids.length) return new Map();
+              const rows = await db.qAll(`SELECT * FROM ${tbl} WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids);
+              return new Map(rows.map((r) => [Number(r.id), r]));
+            };
+            const [mClip, mWall, mGal, mMeme] = await Promise.all([
+              fetchByIds('clips', idsByType.clip),
+              fetchByIds('wall_notes', idsByType.wall),
+              fetchByIds('gallery_items', idsByType.gallery),
+              fetchByIds('memes', idsByType.meme),
+            ]);
+            const byType = { clip: mClip, wall: mWall, gallery: mGal, meme: mMeme };
+            items = pageRefs
+              .map((ref) => {
+                const row = byType[ref._type] && byType[ref._type].get(Number(ref.id));
+                return row ? decorateItem(row, ref._type) : null;
+              })
+              .filter(Boolean);
+          }
+        }
+      }
+
+      sendJson(res, 200, {
+        items,
+        pagination: {
+          page,
+          limit,
+          total,
+          total_pages: Math.max(1, Math.min(200, Math.ceil(total / limit))),
+        },
+        counts,
+      });
+      return true;
+    }
+
+    // 批量审核/下架/恢复/物理删除（上限 100 条；delete 仅总站长；editor 逐条强校验 canManageStar）
+    if (pathname === '/api/admin/content/batch' && req.method === 'POST') {
+      const body = await readJsonBody(req, 64 * 1024);
+      const action = String(body.action || '').trim();
+      if (!['takedown', 'approve', 'delete'].includes(action)) {
+        sendJson(res, 400, { error: '不支持的批量操作类型' });
+        return true;
+      }
+      if (action === 'delete' && admin.role !== 'super_admin') {
+        sendJson(res, 403, { error: '仅总站长可执行批量彻底删除，分站管理员请使用「批量下架」' });
+        return true;
+      }
+      const rawItems = Array.isArray(body.items) ? body.items : [];
+      if (!rawItems.length || rawItems.length > 100) {
+        sendJson(res, 400, { error: '单次批量操作请选择 1–100 条内容' });
+        return true;
+      }
+      const tableMap = { wall: 'wall_notes', meme: 'memes', clip: 'clips', gallery: 'gallery_items' };
+      const normalized = [];
+      const dedup = new Set();
+      for (const it of rawItems) {
+        const t = String(it && it.type || '');
+        const id = Number(it && it.id || 0);
+        if (!tableMap[t] || !Number.isSafeInteger(id) || id <= 0) {
+          sendJson(res, 400, { error: '批量参数包含无效记录' });
+          return true;
+        }
+        const k = `${t}:${id}`;
+        if (dedup.has(k)) continue;
+        dedup.add(k);
+        normalized.push({ type: t, tbl: tableMap[t], id });
+      }
+
+      // 先全量查出并鉴权，任一越权项则整批拒绝
+      const loaded = [];
+      for (const entry of normalized) {
+        const row = await db.qGet(`SELECT * FROM ${entry.tbl} WHERE id = ?`, entry.id);
+        if (!row) continue;
+        if (!canManageStar(admin, row.star_slug)) {
+          sendJson(res, 403, { error: `无权操作主播 ${row.star_slug} 的内容，已中止整批操作` });
+          return true;
+        }
+        loaded.push({ ...entry, row });
+      }
+      if (!loaded.length) {
+        sendJson(res, 200, { ok: true, affected: 0 });
+        return true;
+      }
+
+      const nowMs = Date.now();
+      await db.withTx(async (tx) => {
+        for (const { tbl, id, row } of loaded) {
+          if (action === 'approve') {
+            await tx.qRun(`UPDATE ${tbl} SET status = 'approved' WHERE id = ?`, id);
+            if (tbl === 'clips' && row.bvid) {
+              await tx.qRun('DELETE FROM bili_blocked WHERE star_slug = ? AND bvid = ?', row.star_slug, row.bvid);
+            }
+          } else if (action === 'takedown') {
+            await tx.qRun(`UPDATE ${tbl} SET status = 'rejected' WHERE id = ?`, id);
+            if (tbl === 'clips' && row.bvid) {
+              await tx.qRun('INSERT INTO bili_blocked (star_slug, bvid, created_at) VALUES (?, ?, ?) ON CONFLICT (star_slug, bvid) DO NOTHING', row.star_slug, row.bvid, nowMs);
+            }
+          } else if (action === 'delete') {
+            await tx.qRun(`DELETE FROM ${tbl} WHERE id = ?`, id);
+            if (tbl === 'clips' && row.bvid) {
+              await tx.qRun('INSERT INTO bili_blocked (star_slug, bvid, created_at) VALUES (?, ?, ?) ON CONFLICT (star_slug, bvid) DO NOTHING', row.star_slug, row.bvid, nowMs);
+            }
+          }
+        }
+      });
+
+      const summary = loaded.slice(0, 5).map((x) => `${x.type}#${x.id}(${x.row.star_slug})`).join(', ');
+      await addAudit(admin, `batch:${action}`, 'content', String(loaded.length), `count=${loaded.length} ${summary}${loaded.length > 5 ? '…' : ''}`);
+      invalidateHomeCache();
+      sendJson(res, 200, { ok: true, affected: loaded.length });
       return true;
     }
 
@@ -3504,7 +6080,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
           date: safeStr(it && it.date, 16) || '最新',
           kind: ['活动', '请假', '公告'].includes(String(it && it.kind)) ? String(it.kind) : '公告',
           text: safeStr(it && it.text, 160),
-          link: safeStr(it && it.link, 120),
+          link: sanitizeNoticeLink(it && it.link),
           link_text: safeStr(it && it.link_text, 20),
         })).filter((x) => x.text);
         nextNotices = JSON.stringify(clean);
@@ -3637,24 +6213,42 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       if (kindRoute === 'clips') {
         const title = safeStr(body.title, 80);
         const clipUrl = safeClipUrl(body.url);
-        const duration = safeStr(body.duration, 16);
+        let duration = safeStr(body.duration, 16);
         const tags = safeStr(body.tags, 60);
         const featured = body.featured ? 1 : 0;
         if (!title || !clipUrl) { sendJson(res, 400, { error: '请填写切片标题与有效链接' }); return true; }
+        const bvid = extractBvidFromUrl(clipUrl);
+        if (bvid) {
+          const dup = await db.qGet("SELECT id FROM clips WHERE star_slug = ? AND bvid = ? AND status != 'rejected' LIMIT 1", slug, bvid);
+          if (dup) { sendJson(res, 409, { error: `该 B站切片 (${bvid}) 已收录在该主播下，无需重复发布` }); return true; }
+        }
         let coverUrl = safeImageUrl(body.cover_url);
         if (body.cover_data) {
           const up = saveUploadedImage(body.cover_data);
           if (up.error) { sendJson(res, 400, { error: up.error }); return true; }
           coverUrl = up.url;
         }
+        let playCount = 0;
+        let pubTs = 0;
+        let description = '';
+        if (bvid && !coverUrl) {
+          const brief = await biliEngine.fetchVideoBrief(bvid);
+          if (brief) {
+            if (brief.cover_url) coverUrl = brief.cover_url;
+            if (!duration && brief.duration) duration = brief.duration;
+            if (brief.play_count > 0) playCount = brief.play_count;
+            if (brief.pub_ts > 0) pubTs = brief.pub_ts;
+            if (brief.description) description = brief.description;
+          }
+        }
         const platform = safeStr(body.platform, 20) || detectPlatform(clipUrl);
         const info = await db.qRun(`
-          INSERT INTO clips (star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick, status, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?) RETURNING id
-        `, slug, title, platform, clipUrl, coverUrl, duration, tags, featured, admin.display_name || admin.username, tsNow);
+          INSERT INTO clips (star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick, status, bvid, description, play_count, pub_ts, source, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, 'manual', ?) RETURNING id
+        `, slug, title, platform, clipUrl, coverUrl, duration, tags, featured, admin.display_name || admin.username, bvid, description, playCount, pubTs, tsNow);
         await addAudit(admin, 'create_clip', 'clip', info.lastInsertRowid, `${slug}: ${title}`);
         invalidateHomeCache();
-        sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid) });
+        sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), bvid });
         return true;
       }
 
@@ -3887,6 +6481,13 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         await db.qRun('UPDATE admin_users SET allowed_stars = ? WHERE id = ?', JSON.stringify(allowed), targetId);
       }
       if (typeof body.disabled === 'boolean' && targetId !== admin.id) {
+        if (body.disabled && target.role === 'super_admin') {
+          const activeSuper = await db.qGet("SELECT COUNT(*)::int AS c FROM admin_users WHERE role = 'super_admin' AND disabled = 0 AND id <> ?", targetId);
+          if (!(Number(activeSuper && activeSuper.c) > 0)) {
+            sendJson(res, 400, { error: '不能停用全站最后一位启用中的总站长账号' });
+            return true;
+          }
+        }
         await db.qRun('UPDATE admin_users SET disabled = ? WHERE id = ?', body.disabled ? 1 : 0, targetId);
         if (body.disabled) await db.qRun('DELETE FROM admin_sessions WHERE admin_id = ?', targetId);
       }
@@ -3899,27 +6500,228 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       return true;
     }
 
-    // 管理员手动触发 B站切片同步
-    if (pathname === '/api/admin/bili/sync' && req.method === 'POST') {
-      const body = await readJsonBody(req, 16 * 1024).catch(() => ({}));
-      const targetSlug = safeStr(body.star_slug, 32).toLowerCase();
-      if (targetSlug && !canManageStar(admin, targetSlug)) {
-        sendJson(res, 403, { error: '无权同步该主播切片' });
+    // 总站长专属：B站定点 UP 主白名单管理、解析与同步（已彻底停用全站关键词盲搜）
+    if (pathname === '/api/admin/bili/ups' && req.method === 'GET') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理 B站定点 UP 主采集' }); return true; }
+      const [upsRaw, syncMeta, blockedRows] = await Promise.all([
+        db.qAll('SELECT * FROM bili_watch_ups ORDER BY enabled DESC, id ASC'),
+        getBiliSyncMeta(),
+        db.qAll('SELECT star_slug, bvid, created_at FROM bili_blocked ORDER BY created_at DESC LIMIT 100'),
+      ]);
+      const ups = upsRaw.map((u) => ({
+        ...u,
+        id: Number(u.id),
+        enabled: Number(u.enabled) === 1,
+        max_pages: Number(u.max_pages) || 1,
+        last_added: Number(u.last_added) || 0,
+        total_synced: Number(u.total_synced) || 0,
+        star_slugs: parseStarSlugsJson(u.star_slugs, STAR_BY_SLUG),
+        face_url: resolveClipCoverUrl(u.face_url || ''),
+      }));
+      sendJson(res, 200, {
+        ups,
+        bili_sync: syncMeta,
+        blocked: blockedRows,
+        has_cookie: biliEngine.hasCookie(),
+        sync_running: biliSyncRunning,
+      });
+      return true;
+    }
+
+    if (pathname === '/api/admin/bili/ups/resolve' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可解析或搜索 UP 主' }); return true; }
+      const body = await readJsonBody(req, 16 * 1024);
+      const parsed = parseUpInput(body.input);
+      if (parsed.kind === 'empty') {
+        sendJson(res, 400, { error: '请输入 B站 UP 主主页链接、UID 或昵称' });
         return true;
       }
-      const result = await syncBiliClips(targetSlug, 'manual');
-      if (result.ok) {
-        await addAudit(admin, 'sync_bili', 'clips', targetSlug || 'all', `added=${result.added} updated=${result.updated}`);
+      if (parsed.kind === 'mid') {
+        const resUp = await biliEngine.resolveUpByMid(parsed.value);
+        if (resUp.ok) {
+          sendJson(res, 200, { ok: true, mode: 'direct', up: resUp.up, candidates: [resUp.up] });
+          return true;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          mode: 'direct_fallback',
+          risk_blocked: Boolean(resUp.riskBlocked),
+          warning: resUp.error,
+          up: {
+            mid: parsed.value,
+            name: `UP_${parsed.value}`,
+            face_url: '',
+            fans: 0,
+            sign: '',
+            space_url: `https://space.bilibili.com/${parsed.value}`,
+          },
+          candidates: [],
+        });
+        return true;
       }
-      sendJson(res, result.ok ? 200 : 500, result);
+      const searchRes = await biliEngine.searchUpByName(parsed.value);
+      if (!searchRes.ok) {
+        sendJson(res, 502, { ok: false, error: searchRes.error, risk_blocked: Boolean(searchRes.riskBlocked) });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, mode: 'search', candidates: searchRes.candidates });
+      return true;
+    }
+
+    if (pathname === '/api/admin/bili/ups' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可添加定点 UP 主' }); return true; }
+      const body = await readJsonBody(req, 16 * 1024);
+      const parsed = parseUpInput(body.mid || body.space_url || body.input);
+      const mid = parsed.kind === 'mid' ? parsed.value : '';
+      if (!/^\d{1,16}$/.test(mid)) {
+        sendJson(res, 400, { error: '请提供有效的 B站 UP 主 UID 或主页链接（space.bilibili.com/数字）' });
+        return true;
+      }
+      const bindMode = body.bind_mode === 'all' ? 'all' : 'single';
+      let starSlugs = parseStarSlugsJson(body.star_slugs, STAR_BY_SLUG);
+      if (bindMode === 'single') {
+        starSlugs = starSlugs.filter((s) => s !== '*').slice(0, 1);
+        if (!starSlugs.length) {
+          sendJson(res, 400, { error: '专属绑定模式必须指定 1 位主播' });
+          return true;
+        }
+      } else if (!starSlugs.length) {
+        starSlugs = ['*'];
+      }
+      const enabled = body.enabled === false ? 0 : 1;
+      const maxPages = Math.max(1, Math.min(3, Math.trunc(Number(body.max_pages) || 1)));
+      const excludeKeywords = safeStr(body.exclude_keywords, 200);
+      const note = safeStr(body.note, 160);
+      let name = safeStr(body.name, 40);
+      let faceUrl = safeImageUrl(body.face_url);
+      if (faceUrl && !faceUrl.startsWith('/api/bili-cover?')) faceUrl = normalizeBiliCover(faceUrl) || '';
+      if (!name) name = `UP_${mid}`;
+      const spaceUrl = `https://space.bilibili.com/${mid}`;
+      const nowMs = Date.now();
+      try {
+        const info = await db.qRun(`
+          INSERT INTO bili_watch_ups (mid, name, face_url, space_url, bind_mode, star_slugs, enabled, max_pages, exclude_keywords, note, added_by, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+        `, mid, name, faceUrl, spaceUrl, bindMode, JSON.stringify(starSlugs), enabled, maxPages, excludeKeywords, note, admin.display_name || admin.username, nowMs, nowMs);
+        await addAudit(admin, 'create_bili_up', 'bili_watch_up', info.lastInsertRowid, `${name} (mid=${mid}, mode=${bindMode}, stars=${starSlugs.join(',')})`);
+        sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), mid, name });
+      } catch (e) {
+        if (e && e.code === '23505') {
+          sendJson(res, 409, { error: `UID 为 ${mid} 的 UP 主已在采集白名单中` });
+          return true;
+        }
+        throw e;
+      }
+      return true;
+    }
+
+    const mBiliUp = pathname.match(/^\/api\/admin\/bili\/ups\/(\d+)$/);
+    if (mBiliUp && (req.method === 'POST' || req.method === 'DELETE')) {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可管理定点 UP 主' }); return true; }
+      const targetId = Number(mBiliUp[1]);
+      const target = await db.qGet('SELECT * FROM bili_watch_ups WHERE id = ?', targetId);
+      if (!target) { sendJson(res, 404, { error: '未找到该定点 UP 主配置' }); return true; }
+
+      if (req.method === 'DELETE') {
+        const cntRow = await db.qGet("SELECT COUNT(*)::int AS c FROM clips WHERE up_mid = ? AND status != 'rejected'", target.mid).catch(() => ({ c: 0 }));
+        await db.qRun('DELETE FROM bili_watch_ups WHERE id = ?', targetId);
+        await addAudit(admin, 'delete_bili_up', 'bili_watch_up', targetId, `${target.name} (mid=${target.mid})`);
+        sendJson(res, 200, { ok: true, kept_clips: Number(cntRow && cntRow.c) || 0 });
+        return true;
+      }
+
+      const body = await readJsonBody(req, 16 * 1024);
+      const nextBindMode = body.bind_mode != null ? (body.bind_mode === 'all' ? 'all' : 'single') : target.bind_mode;
+      let nextStars = body.star_slugs != null
+        ? parseStarSlugsJson(body.star_slugs, STAR_BY_SLUG)
+        : parseStarSlugsJson(target.star_slugs, STAR_BY_SLUG);
+      if (nextBindMode === 'single') {
+        nextStars = nextStars.filter((s) => s !== '*').slice(0, 1);
+        if (!nextStars.length) {
+          sendJson(res, 400, { error: '专属绑定模式必须指定 1 位主播' });
+          return true;
+        }
+      } else if (!nextStars.length) {
+        nextStars = ['*'];
+      }
+      const nextName = body.name != null ? (safeStr(body.name, 40) || target.name) : target.name;
+      const nextEnabled = typeof body.enabled === 'boolean' ? (body.enabled ? 1 : 0) : Number(target.enabled);
+      const nextMaxPages = body.max_pages != null
+        ? Math.max(1, Math.min(3, Math.trunc(Number(body.max_pages) || 1)))
+        : (Number(target.max_pages) || 1);
+      const nextExclude = body.exclude_keywords != null ? safeStr(body.exclude_keywords, 200) : target.exclude_keywords;
+      const nextNote = body.note != null ? safeStr(body.note, 160) : target.note;
+
+      await db.qRun(`
+        UPDATE bili_watch_ups
+        SET name = ?, bind_mode = ?, star_slugs = ?, enabled = ?, max_pages = ?, exclude_keywords = ?, note = ?, updated_at = ?
+        WHERE id = ?
+      `, nextName, nextBindMode, JSON.stringify(nextStars), nextEnabled, nextMaxPages, nextExclude, nextNote, Date.now(), targetId);
+      await addAudit(admin, 'update_bili_up', 'bili_watch_up', targetId, `${nextName} (mid=${target.mid}, enabled=${nextEnabled}, mode=${nextBindMode})`);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    if (pathname === '/api/admin/bili/blocked/remove' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') { sendJson(res, 403, { error: '仅总站长可解除切片屏蔽' }); return true; }
+      const body = await readJsonBody(req, 16 * 1024);
+      const slug = safeStr(body.star_slug, 32).toLowerCase();
+      const bvid = safeStr(body.bvid, 32);
+      if (!slug || !bvid) { sendJson(res, 400, { error: '参数不完整' }); return true; }
+      await db.qRun('DELETE FROM bili_blocked WHERE star_slug = ? AND bvid = ?', slug, bvid);
+      await addAudit(admin, 'unblock_bili', 'bili_blocked', bvid, `${slug}: ${bvid}`);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // 总站长手动触发 B站定点 UP 主同步
+    if (pathname === '/api/admin/bili/sync' && req.method === 'POST') {
+      if (admin.role !== 'super_admin') {
+        sendJson(res, 403, { error: '仅总站长可触发 B站定点 UP 主同步' });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024).catch(() => ({}));
+      const upId = Number(body.up_id) || 0;
+      const targetSlug = safeStr(body.star_slug, 32).toLowerCase();
+      const result = await syncBiliClips({ upId, starSlug: targetSlug }, 'manual');
+      if (result.ok) {
+        await addAudit(admin, 'sync_bili', 'clips', upId ? `up:${upId}` : (targetSlug || 'all'), `added=${result.added} updated=${result.updated}`);
+      }
+      sendJson(res, result.status || (result.ok ? 200 : 500), result);
       return true;
     }
 
     if (pathname === '/api/admin/logs' && req.method === 'GET') {
-      const rows = admin.role === 'super_admin'
-        ? await db.qAll('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 60')
-        : await db.qAll('SELECT * FROM audit_logs WHERE admin_id = ? ORDER BY id DESC LIMIT 40', admin.id);
-      sendJson(res, 200, { logs: rows });
+      const page = Math.max(1, Math.min(100, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1));
+      const limit = Math.max(1, Math.min(100, Number.parseInt(url.searchParams.get('limit') || '40', 10) || 40));
+      const offset = (page - 1) * limit;
+      const where = [];
+      const params = [];
+      if (admin.role !== 'super_admin') {
+        where.push('admin_id = ?');
+        params.push(admin.id);
+      } else {
+        const filterAdminId = Number(url.searchParams.get('admin_id') || 0);
+        if (Number.isSafeInteger(filterAdminId) && filterAdminId > 0) {
+          where.push('admin_id = ?');
+          params.push(filterAdminId);
+        }
+      }
+      const actionQ = safeStr(url.searchParams.get('action') || '', 40);
+      if (actionQ) {
+        where.push('action ILIKE ?');
+        params.push(`%${actionQ}%`);
+      }
+      const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+      const [totRow, rows] = await Promise.all([
+        db.qGet(`SELECT COUNT(*)::int AS c FROM audit_logs ${whereSql}`, ...params),
+        db.qAll(`SELECT * FROM audit_logs ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`, ...params, limit, offset),
+      ]);
+      const total = Number(totRow && totRow.c) || 0;
+      sendJson(res, 200, {
+        logs: rows,
+        pagination: { page, limit, total, total_pages: Math.max(1, Math.ceil(total / limit)) },
+      });
       return true;
     }
 
@@ -3928,6 +6730,14 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     } catch (e) {
       if (e && e.code === 'SCRYPT_BUSY') {
         sendJson(res, 429, { error: '系统认证繁忙，请稍后再试' });
+        return true;
+      }
+      if (e && e.message === 'PAYLOAD_TOO_LARGE') {
+        sendJson(res, 413, { error: '提交内容过大，请精简后重试' });
+        return true;
+      }
+      if (e && e.message === 'INVALID_JSON') {
+        sendJson(res, 400, { error: '请求格式不是有效的 JSON' });
         return true;
       }
       throw e;

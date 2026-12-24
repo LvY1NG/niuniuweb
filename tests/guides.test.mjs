@@ -25,6 +25,10 @@ test('攻略账号、权限、草稿与发布流程（仅用临时目录）', as
   function client() {
     let cookie = '';
     return async (body, status = 200, path = base, from = origin) => {
+      if (body && path === base && !Object.hasOwn(body, 'actor')) {
+        const current = await fetch(origin + base, { headers: { cookie } });
+        body = { ...body, actor: (await current.json()).actor };
+      }
       const res = await fetch(origin + path, {
         method: body ? 'POST' : 'GET', body: JSON.stringify(body),
         headers: { cookie, origin:from, 'Content-Type':'application/json' },
