@@ -203,6 +203,22 @@ body:not(.home) header .brand img{height:42px;width:auto;max-width:86px;object-f
   display:grid;gap:7px;margin:6px 2px 0;padding-top:9px;
   border-top:1px solid rgba(255,255,255,.22);font-size:10px;
 }
+#menu .menu-account{display:flex;align-items:center;gap:5px}
+#menu #memberBtn{
+  flex:1;min-width:0;height:28px;padding:0 9px;border-radius:var(--xwt-r-pill,999px);
+  border:1px solid rgba(255,255,255,.24);background:rgba(255,255,255,.12);color:inherit;
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  font-size:11px;font-weight:500;letter-spacing:.02em;cursor:pointer;
+  transition:background .18s,border-color .18s,color .18s;
+}
+#menu #memberBtn svg{width:13px;height:13px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#menu #memberBtn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#menu #memberLogout{
+  flex:none;height:28px;padding:0 8px;border-radius:var(--xwt-r-pill,999px);
+  border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:inherit;
+  font-size:10px;cursor:pointer;white-space:nowrap;transition:background .18s,border-color .18s,color .18s;
+}
+#menu #memberBtn:hover,#menu #memberLogout:hover{background:rgba(255,255,255,.22)}
 #menu .menu-links{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-inline:4px}
 #menu .menu-links a{white-space:nowrap;opacity:.88}
 #menu .menu-controls{
@@ -290,13 +306,22 @@ html[data-theme="dark"] body:not(.home):not(.fusion-cheer) .liquid-bubble::after
 }
 body:not(.home):not(.fusion-cheer) #menu footer{border-top-color:var(--xwt-border)}
 body:not(.home):not(.fusion-cheer) #menu #themeToggle,
-body:not(.home):not(.fusion-cheer) #menu #sound{
+body:not(.home):not(.fusion-cheer) #menu #sound,
+body:not(.home):not(.fusion-cheer) #menu #memberBtn,
+body:not(.home):not(.fusion-cheer) #menu #memberLogout{
   border-color:var(--xwt-border);
   background:var(--xwt-surface-2);
 }
 body:not(.home):not(.fusion-cheer) #menu #themeToggle:hover,
-body:not(.home):not(.fusion-cheer) #menu #sound:hover{
+body:not(.home):not(.fusion-cheer) #menu #sound:hover,
+body:not(.home):not(.fusion-cheer) #menu #memberBtn:hover,
+body:not(.home):not(.fusion-cheer) #menu #memberLogout:hover{
   border-color:var(--xwt-accent);
+  color:var(--xwt-accent);
+}
+body:not(.home):not(.fusion-cheer) #menu #memberBtn.is-logged{
+  background:var(--xwt-accent-soft);
+  border-color:transparent;
   color:var(--xwt-accent);
 }
 body:not(.home):not(.fusion-cheer) #menu #sound[aria-pressed="true"]{
@@ -413,6 +438,14 @@ body:not(.home) .triangle{
 body:not(.home) .media:hover .triangle{transform:translate(-50%,-50%) scale(1.06);background:rgba(184,74,114,.76)}
 body:not(.home) .video h2,
 body:not(.home) #record h2{color:var(--xwt-text)}
+/* Fixed-height video title & meta slot so switching clips never bounces the page */
+.video-title{width:min(100%,820px);height:calc(18px * 1.6 * 2);margin:18px auto 10px;display:flex;align-items:center;justify-content:center}
+.video-title h2{width:100%;margin:0;font-size:18px;line-height:1.6;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.video-meta{display:block;width:min(100%,820px);margin:0 auto;line-height:1.5;min-height:1.5em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:800px){
+  .video-title{height:calc(16px * 1.5 * 3);margin:14px auto 8px}
+  .video-title h2{font-size:16px;line-height:1.5;-webkit-line-clamp:3}
+}
 body:not(.home) .strip{margin-top:26px}
 body:not(.home) .strip button{
   padding:8px 8px 10px;border-radius:var(--xwt-r-md);
@@ -462,8 +495,9 @@ html[data-theme="dark"] #viewer img{box-shadow:0 24px 64px rgba(0,0,0,.62)}
 }
 #viewer button:hover{opacity:1;background:var(--xwt-accent-soft-2);border-color:var(--xwt-accent);color:var(--xwt-accent)}
 #viewer a{
+  position:fixed;left:50%;transform:translateX(-50%);bottom:max(20px,env(safe-area-inset-bottom));
   display:flex;width:fit-content;align-items:center;justify-content:center;gap:6px;
-  margin:14px auto 0;padding:10px 22px;border-radius:var(--xwt-r-pill);
+  margin:0;padding:10px 22px;border-radius:var(--xwt-r-pill);
   background:var(--xwt-glass-strong);backdrop-filter:blur(14px) saturate(150%);
   -webkit-backdrop-filter:blur(14px) saturate(150%);
   border:1px solid var(--xwt-border-strong);color:var(--xwt-text);font-size:13px;font-weight:600;

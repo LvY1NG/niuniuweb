@@ -5,16 +5,6 @@ data/
 *.db-wal
 *.db-shm
 .env
-.env.*
-!.env.example
-*.pem
-*.key
-*.p12
-*.pfx
-*.sqlite
-*.sqlite3
-*.local.json
-/dist/
 deploy/.env
 deploy/.env.release.*
 config.json

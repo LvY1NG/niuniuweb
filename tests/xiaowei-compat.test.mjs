@@ -18,7 +18,7 @@ test('all four modes preserve the allowlisted frame URL; changed resources carry
   assert.match(app,/legacy\/index\.html\?mode='\+mode\+'&v=20261221-xw5/);
   assert.match(read('server.mjs'),/xwFramePath \+ '\?mode=' \+ mode \+ '&v=20261221-xw5'/);
   assert.match(read('dev-preview.mjs'),/mode=\(cards\|cheer\|club\|wall\)&v=20261221-xw5/);
-  for(const rel of ['stars/xiaowei/theme.js','stars/xiaowei/theme.css','stars/xiaowei/source-content.js','stars/xiaowei/photo-quality.js','stars/xiaowei/legacy/app.js','stars/xiaowei/legacy/universe.js','stars/xiaowei/legacy/universe.css','stars/xiaowei/legacy/embed.css','stars/xiaowei/legacy/embed.js','stars/xiaowei/legacy/cozy-home.css','stars/xiaowei/legacy/cozy-home.js']){
+  for(const rel of ['stars/xiaowei/theme.js','stars/xiaowei/theme.css','stars/xiaowei/source-content.js','stars/xiaowei/photo-quality.js','stars/xiaowei/legacy/cloud-save.js','stars/xiaowei/legacy/app.js','stars/xiaowei/legacy/universe.js','stars/xiaowei/legacy/universe.css','stars/xiaowei/legacy/embed.css','stars/xiaowei/legacy/embed.js','stars/xiaowei/legacy/cozy-home.css','stars/xiaowei/legacy/cozy-home.js']){
     const hash=crypto.createHash('sha256').update(read(rel).replace(/\r\n/g, '\n')).digest('hex').slice(0,12);
     assert.ok(frame.includes('/'+rel+'?v='+hash),rel);
   }
@@ -172,4 +172,452 @@ test('black-box QA fixes: XHS SVG icon, unified header/mobile layout, menu scrol
  assert.match(menuCss,/#viewer img\{width:auto;height:auto;max-width:82vw;max-height:82dvh/);
  assert.match(embedCss,/html\[data-embed="cards"\] #collector \.stack \.backside strong/);
  assert.doesNotMatch(voiceJs,/createElement\('main'\)/);
+});
+test('club checkin "去抽小卡" navigates parent shell to #/cards in non-cards embed modes',()=>{
+ const legacyApp=read('stars/xiaowei/legacy/app.js');
+ assert.match(legacyApp,/embedMode\s*&&\s*embedMode\s*!==\s*'cards'\s*&&\s*parent\s*!==\s*window/);
+ assert.match(legacyApp,/parent\.postMessage\(\s*\{\s*type:\s*'xiaowei:navigate',\s*route:\s*'cards'\s*\}\s*,\s*location\.origin\s*\)/);
+});
+test('dynamic wrapping containers reserve fixed heights to prevent layout bounce',()=>{
+ const styleCss=read('stars/xiaowei/style.css');
+ const menuCss=read('stars/xiaowei/fusion-menu.css');
+ const cozyCss=read('stars/xiaowei/legacy/cozy-home.css');
+ const embedCss=read('stars/xiaowei/legacy/embed.css');
+ const voiceCss=read('stars/xiaowei/voice/style.css');
+ // Clips title & meta fixed height + media 16/9 lock
+ assert.match(menuCss,/\.video-title\{[^}]*height:/);
+ assert.match(menuCss,/\.video-title h2\{[^}]*-webkit-line-clamp:\s*2/);
+ assert.match(styleCss,/\.media\{[^}]*aspect-ratio:\s*16\s*\/\s*9/);
+ // Cozy milk room message 2-line min-height
+ assert.match(cozyCss,/#cozy-message[^{]*\{[^}]*min-height:\s*3em/);
+ // Embedded milk modal, passport clock, card binder/forge fixed heights
+ assert.match(embedCss,/#content10\s+#take10\[hidden\]\{[^}]*visibility:\s*hidden/);
+ assert.match(embedCss,/#rule10\{[^}]*min-height:/);
+ assert.match(embedCss,/#club\s+#clock[^{]*\{[^}]*white-space:\s*nowrap/);
+ assert.match(embedCss,/#recipe13[^{]*\{[^}]*min-height:/);
+ // Voice workshop dynamic status & dog-screen anti-bounce locks
+ assert.match(voiceCss,/\.dog-screen\{[^}]*min-height:\s*112px/);
+ assert.match(voiceCss,/#fxStatus[^{]*\{[^}]*min-height:/);
+ assert.match(voiceCss,/\.match-meta\{[^}]*flex-wrap:\s*nowrap/);
+});
+test('rabbit-hole theater & moonlit meadow keep power guards, lossless loading, and full route coverage',()=>{
+ const html=read('stars/xiaowei/index.html');
+ const rsJs=read('stars/xiaowei/rabbit-stage.js');
+ const rsCss=read('stars/xiaowei/rabbit-stage.css');
+ assert.match(html,/rabbit-stage\.css\?v=__V_CSS__/);
+ assert.match(html,/rabbit-stage\.js\?v=__V_JS__/);
+ assert.doesNotMatch(html,/https?:\/\/[^"']+\.(js|css)/);
+ // Power & visibility guards on both canvases
+ assert.match(rsJs,/IntersectionObserver/);
+ assert.match(rsJs,/document\.hidden/);
+ assert.match(rsJs,/visibilitychange/);
+ assert.match(rsJs,/cancelAnimationFrame/);
+ // Twin white/black rabbit theme integration without --xw-ink collision
+ assert.match(rsJs,/XiaoweiTheme\?\.setPref/);
+ assert.match(rsJs,/xw:themechange/);
+ assert.doesNotMatch(rsCss,/--xw-ink\s*:/);
+ // All key sub-routes reachable from underground burrow
+ for(const route of ['#/gallery','#/cards','#/dance','#/clips','#/club','#/voice','#/wall','#/cheer','#/archive','#/submit']){
+   assert.ok(rsJs.includes(route),'missing route in burrow: '+route);
+ }
+ // Stacking pyramid, unified fixed navbar, hover menu & mobile WebView hardening regression locks
+ assert.match(rsCss,/body\.home\s+#menu\s*\{[^}]*z-index:\s*55/);
+ assert.match(rsCss,/body\.home\s+output[^{]*\{[^}]*z-index:\s*75/);
+ assert.match(rsCss,/body\.home\s+aside\s*\{[^}]*position:\s*static/);
+ assert.match(html,/<\/main>\s*<aside aria-label="社交平台">/);
+ assert.match(rsCss,/body:not\(\.home\)\s+header[^{]*\{[^}]*transform:\s*none/);
+ assert.match(rsCss,/--xwr-header-mobile:\s*#fcf7f9/);
+ assert.match(rsCss,/--xwr-header-mobile:\s*#120d1c/);
+ assert.match(rsCss,/--xwr-burrow-soil:\s*#f7ecf2/);
+ assert.match(rsCss,/background:\s*var\(--xwr-header-mobile\)\s*!important/);
+ assert.match(rsJs,/xwrBurrowCta/);
+ assert.match(rsJs,/xwrScrollCue/);
+ // First-screen integrated meadow & full-theater blank-area carrot drop hit zone
+ assert.doesNotMatch(rsJs,/class="xwr-meadow-band"/);
+ assert.match(rsJs,/class="xwr-meadow-canvas"[\s\S]*?<\/section>\s*<section class="xwr-burrow"/);
+ assert.match(rsJs,/theater\.addEventListener\('click',\s*onTheaterClick\)/);
+ assert.match(rsJs,/INTERACTIVE_SEL/);
+ assert.match(rsCss,/\.xwr-meadow-canvas\s*\{[^}]*pointer-events:\s*none/);
+ // Physics regression: dropping 20 carrots across the screen must be eaten cleanly without overshoot deadlock
+ {
+   const listeners = new Map();
+   const mkEl = (id = '', extra = {}) => {
+     const map = new Map();
+     const el = {
+       id,
+       clientWidth: 1440,
+       clientHeight: 900,
+       textContent: '',
+       dataset: {},
+       style: {},
+       classList: { toggle(){}, add(){}, remove(){} },
+       getBoundingClientRect: () => ({ left: 0, top: 0, width: 1440, height: 900, bottom: 900 }),
+       addEventListener: (t, fn) => { const arr = map.get(t) || []; arr.push(fn); map.set(t, arr); },
+       removeEventListener: (t, fn) => { const arr = map.get(t) || []; map.set(t, arr.filter((f) => f !== fn)); },
+       dispatch: (t, evt) => { for (const fn of map.get(t) || []) fn(evt); },
+       setAttribute(){},
+       querySelector: () => null,
+       querySelectorAll: () => [],
+       ...extra,
+     };
+     listeners.set(id, el);
+     return el;
+   };
+   const noop = () => {};
+   const ctx2d = {
+     setTransform: noop, clearRect: noop, save: noop, restore: noop, translate: noop,
+     scale: noop, rotate: noop, beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop,
+     arc: noop, ellipse: noop, fill: noop, stroke: noop, rect: noop, roundRect: noop,
+     fillText: noop, measureText: (s) => ({ width: String(s).length * 10 }),
+     createLinearGradient: () => ({ addColorStop: noop }),
+   };
+   const statusSpan = { textContent: '' };
+   const theaterEl = mkEl('xwrTheater');
+   const meadowCanvas = mkEl('xwrMeadowCanvas', { getContext: () => ctx2d });
+   const starsCanvas = mkEl('xwrStars', { getContext: () => ctx2d });
+   const statusBtn = mkEl('xwrMeadowStatus');
+   const dropBtn = mkEl('xwrDropCarrot');
+   const hostRoot = {
+     querySelector: (sel) => ({
+       '#xwrTheater': theaterEl,
+       '#xwrMeadowCanvas': meadowCanvas,
+       '#xwrStars': starsCanvas,
+       '#xwrMeadowStatus': statusBtn,
+       '#xwrMeadowStatus span': statusSpan,
+       '#xwrDropCarrot': dropBtn,
+     }[sel] || null),
+     querySelectorAll: () => [],
+   };
+   let rafId = 0;
+   const rafQueue = new Map();
+   const win = {
+     innerWidth: 1440,
+     innerHeight: 900,
+     devicePixelRatio: 1,
+     matchMedia: () => ({ matches: false }),
+     XiaoweiTheme: { getResolved: () => 'light', setPref: noop },
+     addEventListener: noop,
+     removeEventListener: noop,
+     getSelection: () => '',
+   };
+   const sandbox = {
+     window: win,
+     document: { hidden: false, addEventListener: noop, removeEventListener: noop },
+     localStorage: { getItem: () => null },
+     performance: { now: () => 0 },
+     requestAnimationFrame: (fn) => { const id = ++rafId; rafQueue.set(id, fn); return id; },
+     cancelAnimationFrame: (id) => { rafQueue.delete(id); },
+     setTimeout: () => 1,
+     clearTimeout: noop,
+     Image: class { decode() { return Promise.resolve(); } },
+   };
+   vm.runInNewContext(rsJs, sandbox);
+   win.XiaoweiRabbitStage.mount(hostRoot, { library: {}, data: {}, esc: (s) => s, safe: (s) => s, renderCover: () => '', toast: noop, openLightbox: noop });
+   // Click 20 blank spots spaced across the hero (including 35px-40px spacing that triggered overshoot ping-pong)
+   for (let i = 0; i < 20; i++) {
+     const cx = 140 + i * 60;
+     theaterEl.dispatch('click', { clientX: cx, clientY: 220, target: { closest: () => null } });
+   }
+   // Step 600 animation frames (~10s at 60fps); all 20 carrots should be smoothly eaten
+   for (let f = 1; f <= 600 && rafQueue.size; f++) {
+     const batch = [...rafQueue.entries()];
+     rafQueue.clear();
+     for (const [, fn] of batch) fn(f * 16.6);
+   }
+   assert.equal(statusSpan.textContent, '已投喂 20 根胡萝卜 · 草坡小兔超开心');
+   win.XiaoweiRabbitStage.unmount();
+ }
+ assert.match(read('stars/xiaowei/theme.js'),/isCheer\s*\?\s*'#1c1322'\s*:\s*resolved\s*===\s*'dark'\s*\?\s*'#120f13'\s*:\s*'#fcf7f9'/);
+ assert.match(read('stars/xiaowei/voice/style.css'),/:host\(\[data-theme="dark"\]\)\{color-scheme:dark\}/);
+ assert.match(rsCss,/body:not\(\.home\)\s+section\s*>\s*h1\s*\{[^}]*display:\s*block;[^}]*width:\s*fit-content;[^}]*margin-inline:\s*auto/);
+ assert.match(rsCss,/body\.menu-hover\s+#menu\s*\{/);
+ assert.match(app,/menuMode\s*=\s*pinned\s*\?\s*'pinned'\s*:\s*'hover'/);
+ assert.match(app,/toggle\.addEventListener\('pointerenter'/);
+});
+test('fan wall supports fixed-height scrollable box, manual expand toggle, and windowed pagination',()=>{
+ const uni=read('stars/xiaowei/legacy/universe.js');
+ const embedCss=read('stars/xiaowei/legacy/embed.css');
+ assert.match(uni,/const WALL_PAGE_SIZE\s*=\s*10/);
+ assert.match(uni,/data-wall-expand/);
+ assert.match(uni,/data-wall-page/);
+ assert.match(embedCss,/\.wall-stage\{[^}]*overflow-y:\s*auto/);
+ assert.match(embedCss,/\.wall-stage\.is-expanded\{[^}]*height:\s*auto/);
+ assert.match(embedCss,/\.wall-pager\{/);
+ // Execute wallPageWindow in sandbox across small & large page counts
+ const fnSrc=uni.slice(uni.indexOf('  function wallPageWindow('),uni.indexOf('  function wallPager('));
+ const wallPageWindow=vm.runInNewContext(fnSrc+'\nwallPageWindow');
+ assert.deepEqual([...wallPageWindow(1,5)],[1,2,3,4,5]);
+ assert.deepEqual([...wallPageWindow(1,12)],[1,2,'…',12]);
+ assert.deepEqual([...wallPageWindow(6,12)],[1,'…',5,6,7,'…',12]);
+ assert.deepEqual([...wallPageWindow(12,12)],[1,'…',11,12]);
+});
+test('cloud-save integration: reuses member-ui, rejects cross-origin member messages, degrades on 404, and isolates switched accounts',async()=>{
+ const html=read('stars/xiaowei/index.html');
+ const cloudCode=read('stars/xiaowei/legacy/cloud-save.js');
+ assert.match(html,/\/assets\/member-ui\.js\?v=__V_MEMBER_UI_JS__/);
+ assert.match(html,/id="memberBtn"/);
+ assert.match(html,/id="memberLogout"/);
+ assert.match(app,/window\.NNMemberUI\.openModal\('login'\)/);
+ assert.match(app,/e\.origin!==location\.origin/);
+ assert.match(read('stars/xiaowei/legacy/cozy-home.css'),/:not\(#xwCloudBar\)/);
+ assert.ok(app.indexOf('let navigationId=0, activeFrame=null')>0 && app.indexOf('let navigationId=0, activeFrame=null')<app.indexOf('function broadcastMember'));
+
+ const listeners={};
+ const events=[];
+ const store=new Map([['gemini.dates',JSON.stringify([20445])]]);
+ let fetchHandler=async()=>({ok:false,status:404,json:async()=>({error:'not found'})});
+ const mkEl=()=>({isConnected:true,dataset:{},innerHTML:'',textContent:'',hidden:true,className:'',firstElementChild:null,classList:{add(){},remove(){}},setAttribute(){},addEventListener(){},prepend(child){this.firstElementChild=child;},scrollIntoView(){}});
+ const wonderland=mkEl(), notice=mkEl();
+ const win={
+   location:{origin:'https://preview.example',search:'?mode=cards',protocol:'https:'},
+   parent:{postMessage(){}},
+   XW:{get:(k,d)=>store.has(k)?JSON.parse(store.get(k)):d,signal:()=>undefined},
+   addEventListener:(t,fn)=>{(listeners[t] ||= []).push(fn)},
+ };
+ const doc={
+   readyState:'complete',
+   getElementById:id=>id==='wonderland'?wonderland:id==='notice10'?notice:null,
+   createElement:()=>mkEl(),
+   dispatchEvent:e=>events.push(e),
+   addEventListener(){},
+ };
+ const sandbox={
+   window:win,parent:win.parent,document:doc,location:win.location,URLSearchParams,CustomEvent:class{constructor(type,init){this.type=type;this.detail=init?.detail;}},
+   fetch:(...args)=>fetchHandler(...args),setTimeout:()=>0,clearTimeout(){},
+ };
+ vm.runInNewContext(cloudCode,sandbox);
+ const api=win.XiaoweiCloud;
+ assert.equal(api.status(),'guest');
+
+ // Cross-origin message must be ignored
+ for(const fn of listeners.message||[]) fn({origin:'https://evil.example',data:{type:'xiaowei:member',logged_in:true,member:{id:1,name:'evil'}}});
+ assert.equal(api.status(),'guest');
+
+ // Same-origin login against old backend (404) degrades gracefully to local mode
+ for(const fn of listeners.message||[]) fn({origin:'https://preview.example',data:{type:'xiaowei:member',logged_in:true,member:{id:1,name:'alpha'}}});
+ await new Promise(r=>setTimeout(r,10));
+ assert.equal(api.status(),'unavailable');
+ assert.equal(api.isActive(),false);
+
+ // Old cosmos.mjs falls through unmatched /api/member/* to admin auth 401 -> must degrade to unavailable without refresh loop
+ const posted=[];
+ win.parent.postMessage=msg=>posted.push(msg);
+ let saveCalls=0;
+ fetchHandler=async(url)=>{
+   if(String(url).includes('/api/member/xiaowei-save')){
+     saveCalls++;
+     return {ok:false,status:401,json:async()=>({error:'请先登录管理员账号'})};
+   }
+   return {ok:true,status:200,json:async()=>({logged_in:true,member:{id:99}})};
+ };
+ for(const fn of listeners.message||[]) fn({origin:'https://preview.example',data:{type:'xiaowei:member',logged_in:true,member:{id:99,name:'oldapi'}}});
+ await new Promise(r=>setTimeout(r,10));
+ assert.equal(api.status(),'unavailable');
+ assert.equal(saveCalls,1);
+ assert.equal(posted.some(m=>m?.type==='xiaowei:member-refresh'),false);
+ // Repeated member broadcast for same account in unavailable state must not re-fetch
+ for(const fn of listeners.message||[]) fn({origin:'https://preview.example',data:{type:'xiaowei:member',logged_in:true,member:{id:99,name:'oldapi'}}});
+ await new Promise(r=>setTimeout(r,10));
+ assert.equal(saveCalls,1);
+
+ // Empty cloud save (revision 0) + existing local dates enters needs_choice
+ fetchHandler=async()=>({ok:true,status:200,json:async()=>({memberId:2,revision:0,today:20446,todayKey:'2026-12-25',signed:false,streak:0,limit:0,left:0,totalCards:0,milkUsed:false,state:{dates:[],counts:Array(69).fill(0),used:{},pending:null,binder:{order:Array.from({length:69},(_,i)=>i+1),skin:0,pin:0,locks:[]},fridge:[],milkDay:-1,found:[],pats:0}})});
+ for(const fn of listeners.message||[]) fn({origin:'https://preview.example',data:{type:'xiaowei:member',logged_in:true,member:{id:2,name:'beta'}}});
+ await new Promise(r=>setTimeout(r,10));
+ assert.equal(api.status(),'needs_choice');
+ assert.equal(api.needsChoice(),true);
+
+ // Switching to guest clears cloud snapshot immediately and marks accountChanged
+ for(const fn of listeners.message||[]) fn({origin:'https://preview.example',data:{type:'xiaowei:member',logged_in:false,member:null}});
+ assert.equal(api.status(),'guest');
+ assert.equal(api.snapshot(),null);
+ assert.equal(events.at(-1).detail.accountChanged,true);
+});
+
+test('cloud-save resets busy on 409 recovery and in-flight account switch, skips wall/cheer fetches, and folds UTC+9 usedToday',async()=>{
+ const cloudCode=read('stars/xiaowei/legacy/cloud-save.js');
+ const legacyApp=read('stars/xiaowei/legacy/app.js');
+ const mkSnap=(memberId,revision,today=20446)=>({
+   memberId,revision,today,todayKey:'2026-12-25',signed:false,streak:0,limit:0,left:0,totalCards:0,milkUsed:false,
+   state:{dates:[],counts:Array(69).fill(0),used:{},pending:null,binder:{order:Array.from({length:69},(_,i)=>i+1),skin:0,pin:0,locks:[]},fridge:[],milkDay:-1,found:[],pats:0},
+ });
+ const bootCloud=({search='?mode=cards',storeEntries=[],fetchHandler,runTimers=false})=>{
+   const listeners={};
+   const store=new Map(storeEntries);
+   const createdBars=[];
+   const mkEl=()=>{
+     const elListeners={};
+     return {
+       isConnected:true,dataset:{},innerHTML:'',textContent:'',hidden:true,className:'',firstElementChild:null,
+       classList:{add(){},remove(){}},setAttribute(){},
+       addEventListener(t,fn){(elListeners[t] ||= []).push(fn);},
+       emit(t,ev){for(const fn of elListeners[t]||[]) fn(ev);},
+       prepend(child){this.firstElementChild=child;},scrollIntoView(){},
+     };
+   };
+   const wonderland=mkEl(), notice=mkEl();
+   const win={
+     location:{origin:'https://preview.example',search,protocol:'https:'},
+     parent:{postMessage(){}},
+     XW:{get:(k,d)=>store.has(k)?JSON.parse(store.get(k)):d,signal:()=>undefined},
+     addEventListener:(t,fn)=>{(listeners[t] ||= []).push(fn)},
+   };
+   const doc={
+     readyState:'complete',
+     getElementById:id=>id==='wonderland'?wonderland:id==='notice10'?notice:null,
+     createElement:()=>{const el=mkEl();createdBars.push(el);return el;},
+     dispatchEvent(){},
+     addEventListener(){},
+   };
+   const sandbox={
+     window:win,parent:win.parent,document:doc,location:win.location,URLSearchParams,
+     CustomEvent:class{constructor(type,init){this.type=type;this.detail=init?.detail;}},
+     fetch:(...args)=>fetchHandler(...args),
+     setTimeout:(fn)=>{if(runTimers)fn();return 0;},
+     clearTimeout(){},
+   };
+   vm.runInNewContext(cloudCode,sandbox);
+   return {
+     api:win.XiaoweiCloud,
+     sendMember:(data)=>{for(const fn of listeners.message||[]) fn({origin:'https://preview.example',data:{type:'xiaowei:member',...data}});},
+     getBar:()=>createdBars[0]||null,
+   };
+ };
+
+ // 1) 409 conflict triggers loadCloud() reload and must NOT leave busy wedged at true
+ {
+   let postCount=0, getCount=0;
+   const {api,sendMember}=bootCloud({
+     fetchHandler:async(url,opts={})=>{
+       if((opts.method||'GET')==='GET'){
+         getCount++;
+         return {ok:true,status:200,json:async()=>mkSnap(10,getCount)};
+       }
+       postCount++;
+       if(postCount===1) return {ok:false,status:409,json:async()=>({error:'状态已变更'})};
+       return {ok:true,status:200,json:async()=>mkSnap(10,3)};
+     },
+   });
+   sendMember({logged_in:true,member:{id:10,name:'alpha'}});
+   await new Promise(r=>setTimeout(r,10));
+   assert.equal(api.status(),'ready');
+   assert.equal(api.snapshot().revision,1);
+
+   const first=await api.act({action:'checkin'});
+   assert.equal(first,null);
+   await new Promise(r=>setTimeout(r,10));
+   assert.equal(api.status(),'ready');
+   assert.equal(api.snapshot().revision,2);
+
+   const second=await api.act({action:'checkin'});
+   assert.equal(postCount,2);
+   assert.equal(second?.revision,3);
+ }
+
+ // 2) In-flight act() interrupted by account switch must NOT wedge busy for the new member
+ {
+   let releaseOldPost;
+   const oldPostPromise=new Promise(r=>{releaseOldPost=r;});
+   const postMembers=[];
+   const {api,sendMember}=bootCloud({
+     fetchHandler:async(url,opts={})=>{
+       if((opts.method||'GET')==='GET'){
+         return {ok:true,status:200,json:async()=>mkSnap(currentMember,1)};
+       }
+       const body=JSON.parse(opts.body||'{}');
+       postMembers.push(body.memberId);
+       if(body.memberId===10) return oldPostPromise;
+       return {ok:true,status:200,json:async()=>mkSnap(20,2)};
+     },
+   });
+   let currentMember=10;
+   sendMember({logged_in:true,member:{id:10,name:'alpha'}});
+   await new Promise(r=>setTimeout(r,10));
+   assert.equal(api.snapshot().memberId,10);
+
+   const inflight=api.act({action:'checkin'});
+   currentMember=20;
+   sendMember({logged_in:true,member:{id:20,name:'beta'}});
+   await new Promise(r=>setTimeout(r,10));
+   assert.equal(api.status(),'ready');
+   assert.equal(api.snapshot().memberId,20);
+
+   releaseOldPost({ok:true,status:200,json:async()=>mkSnap(10,2)});
+   assert.equal(await inflight,null);
+
+   const nextRes=await api.act({action:'pat'});
+   assert.deepEqual(postMembers,[10,20]);
+   assert.equal(nextRes?.memberId,20);
+   assert.equal(nextRes?.revision,2);
+ }
+
+ // 3) wall and cheer embed modes must skip both bootProbe and /api/member/xiaowei-save fetches
+ for(const mode of ['wall','cheer']){
+   const urls=[];
+   const {api,sendMember}=bootCloud({
+     search:'?mode='+mode,
+     runTimers:true,
+     fetchHandler:async(url)=>{urls.push(String(url));return {ok:true,status:200,json:async()=>({})};},
+   });
+   sendMember({logged_in:true,member:{id:55,name:'viewer'}});
+   await new Promise(r=>setTimeout(r,10));
+   assert.deepEqual(urls,[],`embedMode=${mode} should not fetch cloud-save or member/me`);
+   assert.equal(api.status(),'guest');
+ }
+
+ // 4) UTC+9 first-day legacy import folds serverToday + 1 dates AND used draws cleanly
+ {
+   let postedBody=null;
+   const counts=Array(69).fill(0);
+   counts[0]=2; counts[1]=1;
+   const {api,sendMember,getBar}=bootCloud({
+     storeEntries:[
+       ['gemini.dates',JSON.stringify([20447])],
+       ['gemini.secret13',JSON.stringify({counts,used:{20447:3}})],
+     ],
+     fetchHandler:async(url,opts={})=>{
+       if((opts.method||'GET')==='GET') return {ok:true,status:200,json:async()=>mkSnap(30,0,20446)};
+       postedBody=JSON.parse(opts.body||'{}');
+       return {ok:true,status:200,json:async()=>mkSnap(30,1,20446)};
+     },
+   });
+   sendMember({logged_in:true,member:{id:30,name:'tokyo'}});
+   await new Promise(r=>setTimeout(r,10));
+   assert.equal(api.status(),'needs_choice');
+   getBar().emit('click',{target:{closest:()=>({dataset:{cloudAct:'import'},disabled:false})}});
+   await new Promise(r=>setTimeout(r,10));
+   assert.equal(postedBody?.action,'import');
+   assert.deepEqual(postedBody?.legacy?.dates,[20446]);
+   assert.deepEqual(postedBody?.legacy?.used,{'20446':3});
+ }
+
+ // 5) Logout error handling and legacy binder/scene guards
+ assert.match(app,/ok=r\.ok;[\s\S]*退出登录失败，请稍后重试/);
+ assert.match(legacyApp,/if \(scene === 4 && !found\.includes\(0\)\)[\s\S]*setScene\(autoScene\(\)\)/);
+ assert.match(legacyApp,/\$\('#skin13'\)\.onclick = async \(\) => \{\s*if \(cloudGuard\(\)\) return;/);
+ assert.match(legacyApp,/\$\('#pin13'\)\.onclick = async \(\) => \{\s*if \(cloudGuard\(\)\) return;/);
+ assert.match(legacyApp,/\$\('#lock13'\)\.onclick = async \(\) => \{\s*if \(cloudGuard\(\)\) return;/);
+});
+
+test('rabbit-stage guards legacy slideshow timer, reuses subset font, lazy-loads wing/card images, and cleans up timers/rAF',()=>{
+ const rsJs=read('stars/xiaowei/rabbit-stage.js');
+ const rsCss=read('stars/xiaowei/rabbit-stage.css');
+ // Legacy app.js schedule() must bail out when XiaoweiRabbitStage is active
+ assert.match(app,/function schedule\(\)\{\s*clearTimeout\(timer\);\s*if\(window\.XiaoweiRabbitStage\)return;/);
+ // Avoid 240KB Allura-Regular.ttf; reuse existing XW-Signature subset font
+ assert.doesNotMatch(rsCss,/Allura-Regular\.ttf/);
+ assert.doesNotMatch(rsCss,/XW-Allura/);
+ assert.match(rsCss,/font-family:\s*'XW-Signature'/);
+ // Lazy-load wing cards & room 2 card preview; avoid eager wing downloads and raw original slide preloads
+ assert.doesNotMatch(rsJs,/class="xwr-wing-card[\s\S]{0,260}loading="eager"/);
+ assert.match(rsJs,/class="xwr-wing-card[\s\S]{0,260}loading="lazy"/);
+ assert.match(rsJs,/class="xwr-card-foil"[\s\S]{0,160}loading="lazy"/);
+ assert.match(rsJs,/let slideReqId = 0/);
+ assert.match(rsJs,/reqId !== slideReqId/);
+ assert.doesNotMatch(rsJs,/pre\.src\s*=\s*asset\(item\.file\)/);
+ // Cleanup flip timers on unmount and cancel rAF on document.hidden
+ assert.match(rsJs,/clearTimeout\(flipTimer1\)/);
+ assert.match(rsJs,/clearTimeout\(flipTimer2\)/);
+ assert.match(rsJs,/cancelAnimationFrame\(starRaf\);\s*starRaf = 0;/);
+ assert.match(rsJs,/cancelAnimationFrame\(meadowRaf\);\s*meadowRaf = 0;/);
 });

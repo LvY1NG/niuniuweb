@@ -6,7 +6,6 @@
   "main": "server.mjs",
   "scripts": {
     "preview": "node dev-preview.mjs",
-    "preview:liaoliao": "node dev/preview-local.mjs --liaoliao",
     "collector": "node collector.mjs",
     "server": "node server.mjs",
     "start:api": "node server.mjs",

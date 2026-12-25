@@ -15,9 +15,6 @@ README.md
 CONTRIBUTING.md
 LICENSE
 dev-preview.mjs
-dev
-data
-*.local.json
 deploy/ops-README.md
 deploy/*.sh
 test*
