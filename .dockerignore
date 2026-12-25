@@ -1,6 +1,8 @@
 node_modules
+.dev-preview-cache
 *.db*
 deploy/.env
+deploy/.env.release.*
 .git
 .agents
 .github
@@ -13,6 +15,13 @@ README.md
 CONTRIBUTING.md
 LICENSE
 dev-preview.mjs
+dev
+data
+*.local.json
 deploy/ops-README.md
 deploy/*.sh
 test*
+
+# Private exam content
+/exam-bank.json
+/exam-private/

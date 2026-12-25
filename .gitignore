@@ -16,15 +16,18 @@ data/
 *.local.json
 /dist/
 deploy/.env
+deploy/.env.release.*
 config.json
 data-board/deploy/.env
 data-board/data/
 
 # Local private assets & agent tooling
+.dev-preview-cache/
 sucai/
 SUCAI/
 .agents/
 _shots/
+*.miora
 
 # OS & Editor files
 .DS_Store
@@ -32,3 +35,7 @@ Thumbs.db
 *.log
 .vscode/
 .idea/
+
+# Private exam content
+/exam-bank.json
+/exam-private/

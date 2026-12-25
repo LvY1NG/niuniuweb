@@ -1,0 +1,126 @@
+# 公共接口与接入约定
+
+这是贡献者优先查阅的接口索引，列出主要复用点。实际路由看 [server.mjs](../server.mjs) 与 [cosmos.mjs](../cosmos.mjs) 的 `handleRequest`，独立业务细节见链接。新增、变更或废弃任何接口时，**同一 PR 更新本页**，至少保留方法、完整路径、权限、状态和详细契约链接。仅在 PR 评论或源码中写说明不够。
+
+## 先查身份和权限
+
+| 操作 | 入口 | 接入限制 |
+| --- | --- | --- |
+| 获取当前身份 | `GET /api/member/me` | 检查 `logged_in`、`member`、`is_admin` 和 `is_super_admin`。游客可返回 200 且 `member` 为空，不能用 HTTP 200 判断已登录 |
+| 注册、登录、退出 | `POST /api/member/register`、`POST /api/member/login`、`POST /api/member/logout` | 优先调用 [member-ui.js](../public/assets/member-ui.js)，沿用站点会话、验证码和密码重置 |
+| 绑定与隐私 | `POST /api/member/huya/bind/start`、`POST /api/member/huya/bind/verify`、`POST /api/member/huya/unbind`、`POST /api/member/privacy` | 使用主站绑定流程，沿用隐私选项及隐藏名单，不自行收集身份凭证 |
+| 管理员 | `POST /api/admin/login`、`GET /api/admin/me`、`POST /api/admin/logout` | 仅后台使用，服务端检查管理员及授权站点。会员登录不能代替管理权限 |
+
+**主站和分站接入同一个登录状态。** 先看 [主站初始化](../public/assets/cosmos.js) 和 [主站脚本加载](../public/cosmos.html)。页面已有组件就直接复用，不重复初始化。新页面使用同源脚本 `/assets/member-ui.js`，按页面支持的版本机制更新引用。有独立挂载点时可按以下方式接入。
+
+```js
+// 在 DOM 和公共组件就绪后运行，页面中已有 #memberNavSlot。
+window.NNMemberUI.init({ mount: '#memberNavSlot' })
+window.addEventListener('nn-member-change', event => {
+  const { logged_in, member } = event.detail
+  // 撤销旧账号的请求和私有视图，按当前状态重新渲染。
+})
+// 仅在用户主动点击登录时调用 window.NNMemberUI.openModal('login')
+```
+
+读取状态用 `getState()`，需要重新向服务端确认时用 `refresh()`。同源请求沿用浏览器会话。不把 Cookie、密码或令牌复制到 localStorage。切换账号、退出、401 时清掉私人视图与缓存；403 显示无权限。后端分别使用 `getMemberFromReq`、`getAdminFromReq`，管理站点时校验 `canManageStar` 和目标记录真实归属。禁止用客户端的 `member_id`、`role`、`member_verified` 或 `huya_uid` 做授权。
+
+## 公开展示与投稿
+
+| 方法与路径 | 用途和主要字段 |
+| --- | --- |
+| `GET /api/cosmos/home` | 主站首页聚合（含 `site_notice` 全站顶部公告字段），分站不应为一个数值反复拉取全量首页 |
+| `GET /api/cosmos/site-notice` | 全站顶部公告栏公开读取（`{ notice }`，关闭或正文为空时返回 `null`；不含 `updated_by` 等后台字段，缓存 15s；供 `/data` 等页面与首页同步展示） |
+| `GET /api/cosmos/star/<slug>` | 目标站档案与内容，如 `star`、`notes`、`clips` 和 `memes`。按返回的可用字段渲染 |
+| `POST /api/cosmos/submit/wall` | `star_slug`、`nick`、`content`。绑定账号昵称由服务端决定，留言长度 2–240 字符 |
+| `POST /api/cosmos/submit/meme` | `star_slug`、`term`、`meaning`，可附 `category`、`example`、`author_nick` |
+| `POST /api/cosmos/submit/clip` | `star_slug`、`title`、`url`，可附时长、标签、作者与封面。同主播重复 BV/链接返回 `409`（不扣限流）；B 站 BV 链接未传封面时自动尝试补全封面与时长 |
+| `POST /api/cosmos/submit/gallery` | `star_slug`、`title`、`image_data` 或合规的 `image_url`，`kind` 可选 `wallpaper`、`sticker`、`fanart` |
+| `POST /api/cosmos/wall/<id>/like`、`POST /api/cosmos/gallery/<id>/{like,download}` | 给留言/图库点赞或记录下载计数。已有互动走原路由，不能改成再次投稿 |
+| `GET /api/admin/content`、`POST /api/admin/content/batch` | 后台全站统一检索分页（单页上限 50、页码上限 200）与批量操作（单批上限 100）。分站管理员自动限定在授权站点；物理删除与封 IP 仅总站长可用 |
+| `GET /api/admin/pending`、`POST /api/admin/moderate` | 管理员巡检及单条处理，按 `type`、`id`、`action` 识别操作；`delete` 与 `ban_ip_24h` 仅总站长可执行（分站管理员返回 `403`）。详见[后台与定点采集说明](ADMIN-GUIDE.md) |
+| `GET/POST /api/admin/bili/ups*`、`POST /api/admin/bili/sync`、`POST /api/admin/bili/blocked/remove` | 总站长专属：B 站定点 UP 主白名单解析、增删改查、手动同步与解除 BV 屏蔽（全站关键词搜索已彻底停用） |
+
+**留言示例**　用本地完整服务发送同源 JSON，`Content-Type` 为 `application/json`。公开留言允许游客提供昵称。不要额外传入身份或审核字段。
+
+```json
+{"star_slug":"liaoliao","nick":"测试访客","content":"本地验收留言"}
+```
+
+- 通用四类投稿经服务端限流、封禁及内容校验后，当前成功返回 201，包含 `ok`、`id`、`status`、`member_verified` 和 `message`。当前成功状态为 `approved`，属于先发后审。表单以实际响应为准，失败保留输入，勿自动重复 POST。
+- 缺字段、内容不合规等可能返回 400，重复切片返回 409（不扣额度），限流返回 429（带 `retry_after_sec` 与 `Retry-After` 头）。留言与梗共享每 IP 每 10 分钟 8 次额度；切片投稿使用独立分级额度（游客按 IP 6 次/10 分钟、普通登录会员按账号 20 次/10 分钟、已绑定虎牙认证会员按账号 40 次/10 分钟）；图片使用每 10 分钟 6 次的独立额度。避免为了显示进度而重复提交。
+- 审核类型为 `wall`、`meme`、`clip`、`gallery`。分站管理员可对授权站点执行 `approve`、`reject`、`takedown`、`pin`、`feature` 与批量下架/恢复；物理彻底删除（`delete`）和全站 24h 封禁 IP（`ban_ip_24h`）仅限总站长（`super_admin`），所有管理写接口（含 `POST` 与 `DELETE`）均校验同源来源。验收时检查当前站、首页、旧标签页和缓存，撤下内容不应因刷新而重新出现。公开资源 URL 不能当作私密存储。
+- 新投稿类型必须说明身份、输入上限、反滥用、图片处理、审核入口、审计、撤回和缓存失效。了了小课堂的 `GET/POST /api/liaoliao/guides` 有[独立草稿与审批逻辑](../liaoliao-guides.mjs)，不能套用通用投稿的发布状态。
+
+### 公开装扮投影
+
+`GET /api/cosmos/home` 的 `pulse.chats`、`pulse.gifts` 可附加白名单 `cosmetics`（已佩戴类别/商品 ID）和同源头像代理 `avatar`；不新增 UID。 `GET /api/member/coin-leaderboard` 可附加 `cosmetics`（匿名或遮罩为空）。仅当前虎牙绑定且主动公开个人档案及榜单、未被隐藏的账号向他人展示；复用现有缓存、限流、接口及表。
+
+
+## 已有专用能力
+
+| 模块 | 接口和约束 |
+| --- | --- |
+| 钱包、商城、认证考试 | `GET /api/member/wallet`、`GET /api/member/shop`、`POST /api/member/exam/start`、`POST /api/member/exam/submit` 等见[牛币与考试](COIN-OPERATIONS.md)。奖励、余额、流水在服务端核验 |
+| 鲤鱼炫鱼塘天气 | `GET/POST /api/member/liyuxuan-weather-consent`，见[鱼塘天气授权](#鲤鱼炫鱼塘天气授权) |
+| 乔乔宠物与投票 | `GET/POST /api/member/qiaoqiao-pet`、`GET/POST /api/member/qiaoqiao-week`，见[宠物说明](../stars/qiaoqiao/README.md)和[周选](qiaoqiao-week.md) |
+| 乔乔每日一考 | `GET /api/member/quiz-question`、`POST /api/member/quiz-question/answer`、`GET /api/member/quiz-leaderboard`，详见下节。不要混用已废弃的 `/api/member/daily-quiz/*` |
+| 乔乔 ihu考试 | `POST /api/member/quiz-test/start`、`POST /api/member/quiz-test/answer`、`POST /api/member/quiz-test/end`、`GET /api/member/quiz-test/leaderboard`，仅登录会员可答、服务端私有题库出题与判题，详见下节 |
+| 了了小课堂 | `GET/POST /api/liaoliao/guides`，见 [liaoliao-guides.mjs](../liaoliao-guides.mjs)。支持草稿、送审与审核发布流 |
+| 凯文互动 | `POST /api/cosmos/star/kevin/checkin`、`POST /api/cosmos/star/kevin/clip-like`、`POST /api/cosmos/star/kevin/vote`。按详情中的 `interactions` 和可写标识启用（注：后端当前尚未实现 `contributors` 账号级汇总字段） |
+| 鲤鱼炫每日一曲 | `GET /api/cosmos/star/liyuxuan/songs` 与管理员接口 `/api/admin/star/liyuxuan/songs` |
+| 数据中心 | `GET /api/health`、`GET /api/overview`、`GET /api/room/<id>`。遵守现有时间范围、查询预算、匿名和屏蔽规则，见 [server.mjs](../server.mjs) |
+| 全站顶部公告（管理） | `GET/POST /api/admin/site-notice`（仅 `super_admin` 总站长，同源校验 + `private, no-store` + 写 `audit_logs`），存储复用 `meta` 表 `site_notice` 键，保存后立即清理首页与公告缓存；链接经 `sanitizeNoticeLink` 白名单校验，样式枚举 `info`/`warn`/`alert` |
+
+### 鲤鱼炫鱼塘天气授权
+
+仅供 `/star/liyuxuan` 的持续同步开关使用。[服务端](../cosmos.mjs)复用会员会话，成功响应为 `private, no-store`。其他页面和会员资料接口无需读取这个设置。
+
+- `GET /api/member/liyuxuan-weather-consent` 无参数。游客返回 `{"memberId":null,"enabled":false}`。会员返回自己的数字编号和布尔开关，首次默认关闭。游客的本机开关由浏览器管理。
+- `POST /api/member/liyuxuan-weather-consent` 要求同源登录，JSON 只含当前 `memberId` 和布尔值 `enabled`，上限 1024 字节。传入编号用于检查是否换号，实际读写对象始终取自会话。成功返回当前编号和所设的值。重复开启或关闭均幂等。每名会员每分钟最多写 60 次。
+- 读取会话前按 IP 限流，GET 和 POST 分别为每分钟 60 次。登录会员的写入还受上述会员限额约束，任一限额触发都返回 429。
+- JSON 或参数格式错误返回 400，未登录写入 401，跨站写入 403，方法不支持 405，编号与会话不符 409，写入请求体超过 1024 字节返回 413。读取失败时客户端应暂停同步。账户切换后重新查询，不能沿用旧账户授权。
+- [授权表](changes/2026-12-23-liyuxuan-weather.md)只保存开启授权的会员编号。浏览器自行查询属地和天气，接口不接收或下发位置、IP 或天气数据。
+
+### 现有契约示例 · 乔乔每日一考
+
+调用方为 [daily-quiz.js](../stars/qiaoqiao/daily-quiz.js)，服务端在 [cosmos.mjs](../cosmos.mjs)。游客可自测，会员奖励由服务端计算。两条新接口均为 `private, no-store`。
+
+- GET 返回 `day_key`、`question`（含标识、类型、题面和适用的选项或提示，不含标准答案）与 `logged_in`；仅登录会员今日已作答时另返回 `answered: true`、`correct`、`selected`、`correct_answer`、`correct_text`，供页面恢复锁定并只展示正确答案。游客响应不含任何答案或作答状态字段。每 IP 每分钟最多 60 次。
+- POST 传 `day_key`、`qid`、字符串 `answer`。每 IP 每分钟最多 90 次，每位答题者每分钟最多 30 次。游客只返回 `ok`、`correct`、`delta: 0`、`already: false`、`score: null`、`reward: 0`、`already_rewarded: false`、`food: null`、`logged_in: false`，**不下发 `correct_answer` / `correct_text`**，不写库、不计分、不发奖。
+- 登录会员每个北京时间自然日仅可作答一次（无论对错）。首次提交由服务端判题，返回 `correct`、`already: false`、`delta`（答对 +1 / 答错 -1）、`already_scored: false`、`score`、`reward`、`already_rewarded`、`selected`、`correct_answer`、`correct_text`、`food`、`logged_in: true`；同日再次提交（含并发）返回首次作答结果 `already: true`、`already_scored: true`、`delta: 0`、`reward: 0`，`correct` / `selected` 以首次记录为准，不重新判题、不重复计分、不补发虎粮。积分与每日首次答对奖励在事务内处理，跨零点回滚。
+- 过期题目或旧 `POST /api/member/quiz-answer` 返回 409，要求刷新；已废弃的 `/api/member/daily-quiz/*` 返回 410；429 暂停重复操作，503 提示题库暂不可用。新客户端遇到旧版路由拒绝时提示刷新，不自动重放答题。公开题库 URL 必须返回 404。
+- `GET /api/member/quiz-leaderboard` 同样使用 `private, no-store`，过滤 `hidden_uids` 并返回逐请求计算的 `is_me` 布尔值，不再对外暴露 `actor_key` 或 `me_actor`。
+- 兼容：新前端遇到旧 API（响应无 `already` 字段）时不显示正确答案与锁定，只按 `correct` / `already_scored` 提示对错，不阻断作答；旧前端遇到新 API 时忽略新增字段，重复提交按 `already_scored: true` 显示「今日已计分」。回退时前端与 API 同版本发布即可，无数据迁移。
+- 回归覆盖游客与会员、首次和重复提交、每日作答一次锁定、游客响应不含答案字段、跨日及旧标签页。使用合成题，不要在 PR 中粘贴生产题库。
+
+### 现有契约示例 · 乔乔 ihu考试
+
+调用方为 [ihu-exam.js](../stars/qiaoqiao/ihu-exam.js)，服务端在 [cosmos.mjs](../cosmos.mjs)。**仅登录会员可参加**（沿用会员会话 `nn_member_sid` / `getMemberFromReq`），游客调用 `start` / `answer` / `end` 一律返回 401 `{ error, login_required: true }`，不创建回合、不写库、不下发答案；游客仍可 `GET leaderboard` 查看公开榜单。题库与每日一考共用服务端私有文件 `DATA_DIR/exam-private/qiaoqiao-quiz-bank.json`，只取其中单选/多选题组卷，并**按回合创建日排除当日每日一考题目**（避免会员借重开考试提前套取当日每日一考答案）；题目顺序、选项顺序由该轮随机 seed 在服务端派生，判题与计时也在服务端完成。公开目录与 PR 不放题库或答案。4 个接口均返回 `private, no-store`。
+
+- `POST /api/member/quiz-test/start`：需登录会员，无需请求体；游客 401。开始一轮，并把该会员此前进行中的轮次置为 `abandoned`，同时全局限批清理（单次最多 500 行）超过 24 小时的未完成轮次（含已注销会员的轮次）；返回 `round_id`（随机十六进制）、`total`（排除当日每日一考题目后的题数）、`logged_in: true` 与首题 `question`（`qid`、`type`、`question`、按本轮 seed 打乱并重标 A/B/C/D 的 `options`、`index`、`number`），不含答案或判分字段。每 IP 每分钟 60 次、每会员 20 次；轮次 6 小时过期；题库缺失或没有可用选择题返回 503。
+- `POST /api/member/quiz-test/answer`：需登录会员，游客 401。传 `round_id`、`qid`、`selected`（打乱后的显示字母，单选 1 个、多选 1–4 个且不重复）。服务端按 seed 还原原始选项、对照私有题库（按回合创建日排除当日每日一考题目）判题，并在同一事务内推进进度与计时；返回 `correct`、`correct_answer`、`correct_text`（仅当前题，用于会员反馈）、`right`、`wrong`、`answered`、`total`、`finished`、`duration_ms`（答完最后一题时才有值）、`logged_in`、`next`（下一题，不含答案；答完为 `null`）。每题只能提交一次：重复或并发提交返回 409 且不重复计分；非本人 `round_id` 返回 404；非法选项 400。计时从第 1 题判完开始，到最后一题判完结束（`duration_ms = 最后一题判完时刻 - 第 1 题判完时刻`）。每 IP 每分钟 240 次、每会员 120 次。
+- `POST /api/member/quiz-test/end`：需登录会员，游客 401。传 `round_id`，提前结束本轮并将状态置为 `ended`（不上榜），返回 `ended`、`finished`、`answered`、`right`、`wrong`、`total`、`elapsed_ms`（钳制在 6 小时 TTL 内）；超过 TTL 的进行中回合置为 `abandoned` 并返回 `expired: true`。已结束或已放弃的轮次再提交答案返回 409。每 IP 每分钟 60 次、每会员 20 次。
+- `GET /api/member/quiz-test/leaderboard?limit=20`：游客可读。只统计 `status = 'completed'` 且 `member_id` 非空的轮次，每人取最佳成绩（答对多优先，同答对用时短优先，再先达成优先）；过滤禁用会员与 `hidden_uids`，昵称按 `leaderboard_visibility` 脱敏。进程内缓存仅保留前 20 名快照（`LIMIT 20`），并发未命中 single-flight 共享同一 epoch 的查询；`invalidatePrivacyState()` 与新的完成轮次都会清缓存、清空在途 flight 并递增 epoch，防止旧隐私数据回填。返回 `items`（`rank`、`name`、`correct`、`total`、`duration_ms`、`visibility`、逐请求计算的 `is_me`）、当前会员的 `me`（榜单内直接取；不在前 20 时先按 `idx_quiz_test_rounds_best` 单行查个人最佳，未完成过直接返回 `null`，有完成记录再统计更优人数得名次）与 `logged_in`；不暴露 `actor_key`、`member_id`。每 IP 每分钟 60 次；缓存 10 秒。
+- 兼容与回退：新增接口与新增表，不依赖旧接口；公开目录不提供 `quiz-test.json` / `quiz-bank.json`。回退前端可移除 `#/quizbank` 入口与 `ihu-exam.*`；回退数据库保留 `member_quiz_test_rounds` 不影响其他功能。
+- 回归见 `tests/qiaoqiao-ihu-exam.test.mjs`（内存库：游客 401 不写库、组卷排除当日每日一考题目、不泄露答案、打乱、计时、上榜资格、个人最佳、隐私、并发与跨账号）和 `tests/qiaoqiao-ihu-exam-db.test.mjs`（真实 PostgreSQL，需 `QIAO_TEST_DATABASE_URL`）。测试只使用合成题。
+## 每次接口变更复制此清单
+
+1. 方法、完整路径、状态（新增 / 修改 / 废弃）、业务用途、处理函数、调用页面与旧调用方。
+2. 权限与数据范围、认证方式、来源校验、请求格式。逐字段列名称、类型、必填、默认、长度 / 枚举、空值和前后变化。
+3. 脱敏请求及响应样例、成功码、错误码、前端提示与重试策略。写清哪些字段禁止公开。
+4. 涉及的表及事务、并发、限流、去重键、分页和超时，缓存键、响应头、失效点与跨账号测试。
+5. 旧前端配新 API、新前端配旧 API 的行为，灰度与回退顺序、废弃期限和替代入口；附测试路径与 [迁移记录](changes/README.md) 或无需迁移的原因。
+
+### 居民与研究生考试（内测）
+
+复用现有会员身份、同源校验与限流。
+
+| 路径 | 契约 |
+| --- | --- |
+| POST `/api/member/exam/start` | 已登录；`level,password`；研究生新开必须提供 `paper:A/B/C`。续考使用原等级密码，返回原试卷而非重抽；其他等级返回 409。只回传题目、选项、空数和分值。 |
+| POST `/api/member/exam/submit` | 本人 attempt_id、对应级别 password、answers；新版研究生另附 candidate（name、room）。服务端计分，重复交卷只返原结果；403/429 密码拒绝或限流，503 未配置。 |
+| POST `/api/member/exam/review` | 本人已完成 attempt_id、对应级别 password，才可读取红笔试卷；UUID 格式错误 400，未找到本人记录 404；查库前每会员 20 次/小时、每 IP 60 次/小时。 |
+| GET `/api/member/exam/history` | 本人摘要；不含答案及卷面身份字段；graduate_available 仅在独立密码与题库均配置有效时为 true。 |
+
+评分、私有题库与发布配置参见 [牛币与考试](COIN-OPERATIONS.md)；不新增表或字段。

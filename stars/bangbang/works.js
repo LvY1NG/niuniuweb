@@ -38,7 +38,7 @@ window.BangbangWorks = (() => {
           ${list.length > shown ? '<button type="button" class="a-btn c-more" data-more>再看一些</button>' : ''}</div></section>
       <section class="a-sec" id="smStickersSec">${heading('表情包', `<p>存下来，去群里用</p><a class="m-link" href="#/submit?kind=sticker">投一张表情包${arrow}</a>`)}
         <div class="c-stickers">${stickers.length ? stickers.map((g, i) => `<article class="c-sticker rise" style="--i:${i % 5}">
-          <button type="button" class="c-look" data-sm-lb="${Number(g.id)}" aria-label="看大图：${esc(g.title)}"><img src="${esc(g.image_url)}" alt="${esc(g.title)}" loading="lazy" decoding="async"></button>
+          <button type="button" class="c-look" data-sm-lb="${Number(g.id)}" aria-label="看大图：${esc(g.title)}"><img src="${esc(g.thumb_url || g.preview_url || g.image_url)}" alt="${esc(g.title)}" loading="lazy" decoding="async"></button>
           <b>${esc(g.title)}</b><small>${esc(g.author_nick || '水友')}</small>
           <div><button type="button" data-sm-copy="${esc(g.image_url)}">复制</button><a href="${esc(g.image_url)}" download data-sm-dl="${Number(g.id)}">保存</a></div></article>`).join('')
         : empty(['表情包还空着，', '来投第一张'], '#/submit?kind=sticker', '投一张表情包')}</div></section>`;
@@ -72,7 +72,7 @@ window.BangbangWorks = (() => {
     <img src="${small(id)}" width="640" height="${Math.round(640 * (photos[id].ratio || 1.333))}" alt="${photos[id].text}" ${first.includes(id) ? 'fetchpriority="high"' : 'loading="lazy" fetchpriority="low"'} decoding="async"><span>${photos[id].text}</span></button>`});
   const more = {ratio: .75, html: `<a class="g-more rise" style="--i:2" href="#/submit?kind=gallery"><b>深夜的照片<wbr>还不多</b><span>手里有好看的，贴一张上来</span><i aria-hidden="true"></i></a>`};
   const work = g => ({ratio: g.aspect === 'mobile' ? 1.5 : g.aspect === 'square' ? 1 : .62, html: `<article class="g-shot rise">
-    <button type="button" class="c-look" data-sm-lb="${Number(g.id)}" aria-label="看大图：${esc(g.title)}"><img src="${esc(g.image_url)}" alt="${esc(g.title)}" loading="lazy" decoding="async"></button>
+    <button type="button" class="c-look" data-sm-lb="${Number(g.id)}" aria-label="看大图：${esc(g.title)}"><img src="${esc(g.preview_url || g.thumb_url || g.image_url)}" alt="${esc(g.title)}" loading="lazy" decoding="async"></button>
     <div class="g-by"><b>${esc(g.title)}</b><small>${esc(g.author_nick || '水友')}${g.kind === 'fanart' ? ' · 二创' : ''}</small><a href="${esc(g.image_url)}" download data-sm-dl="${Number(g.id)}">存原图</a></div></article>`});
 
   function gallery(data, ui) {
@@ -111,7 +111,7 @@ window.BangbangWorks = (() => {
   };
   const field = (id, label, input, tip = '') => `<div class="s-field"><label for="${id}">${label}${tip ? ` <small>${tip}</small>` : ''}</label>${input}</div>`;
   const signed = field('sNick', '你的署名', '<input id="sNick" name="author_nick" maxlength="24" autocomplete="nickname">', '可不填');
-  const file = (need, text) => `<div class="s-field"><label for="sFile">${text} <small>${need ? '' : '可不填，'}PNG、JPG、WebP、GIF，8MB 以内</small></label>
+  const file = (need, text) => `<div class="s-field"><label for="sFile">${text} <small>${need ? '' : '可不填，'}PNG、JPG、WebP 8MB 以内，GIF 3MB 以内</small></label>
     <div class="s-file"><img alt="" hidden><span>点这里选图，或者拖进来</span><input id="sFile" name="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif"${need ? ' required' : ''} aria-describedby="sHint"></div></div>`;
   const forms = {
     clip: field('sUrl', '视频链接', '<input id="sUrl" name="url" type="url" required inputmode="url" placeholder="https://">', 'B站、抖音、虎牙都可以')
@@ -157,7 +157,8 @@ window.BangbangWorks = (() => {
       hint.textContent = '';
       const f = pick.files[0];
       if (!f) return;
-      const bad = !/^image\/(png|jpeg|webp|gif)$/.test(f.type) ? '这个文件不是支持的图片格式' : f.size > 8 * 1024 * 1024 ? '图片超过 8MB 了，换一张小一点的' : '';
+      const bad = !/^image\/(png|jpeg|webp|gif)$/.test(f.type) ? '这个文件不是支持的图片格式' : f.type === 'image/gif' && f.size > 3 * 1024 * 1024 ? '动图超过 3MB 了，换一张小一点的'
+        : f.size > 8 * 1024 * 1024 ? '图片超过 8MB 了，换一张小一点的' : '';
       if (bad) { hint.textContent = bad; pick.value = ''; return; }
       const reader = new FileReader();
       reader.onload = () => { if (pick.files[0] === f) { pic.src = reader.result; pic.hidden = false; tip.textContent = f.name; } };

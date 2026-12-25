@@ -183,8 +183,6 @@
     card.querySelector('p').textContent = message;
     const face=stage.querySelector('img.portrait.'+document.documentElement.dataset.theme);
     card.querySelector('#postprint').src=face.currentSrc||face.dataset.full;
-    const track=document.querySelector('#radio94.singing strong');
-    card.querySelector('#posttrack').textContent=track?'♫　'+track.textContent:'';
     card.showModal();
   });
   card.addEventListener('click', e => {

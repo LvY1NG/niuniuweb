@@ -18,8 +18,8 @@ window.BangbangWorks = (() => {
     const video = /\.(?:mp4|webm)(?:\?|$)/i.test(c.url || ''), url = c.bvid==='BV1hPmXzTERa'?'https://www.bilibili.com/video/BV1hPmXzTERa/?t=1':safeLink(c.url);
     const about = [plats[c.platform] || '视频', monthDay(c.pub_ts || c.created_at)].filter(Boolean).join(' · ');
     const words = `<span class="c-words">${c.featured ? '<span class="c-best">精选</span>' : ''}<b>${esc(c.title)}</b><small>${esc(c.author_nick || '水友')}</small><small>${about}</small></span>`;
-    const pic = video ? `<span class="c-cover"><video controls playsinline preload="metadata"${c.cover_url ? ` poster="${esc(c.cover_url)}"` : ''} src="${esc(url)}"></video></span>`
-      : `<span class="c-cover"><img src="${esc(c.cover_url || cover)}" data-fallback="${cover}" alt="" width="640" height="360" loading="lazy" decoding="async">${play}${c.bvid==="BV1hPmXzTERa"?'<span class="cue">00:01　敬礼</span>':""}${c.duration ? `<span class="c-time">${esc(c.duration)}</span>` : ''}</span>`;
+    const pic = video ? `<span class="c-cover"><video controls playsinline preload="metadata"${c.cover_url ? ` poster="${esc(safeLink(c.cover_url))}"` : ''} src="${esc(url)}"></video></span>`
+      : `<span class="c-cover"><img src="${esc(safeLink(c.cover_url) || cover)}" data-fallback="${cover}" alt="" width="640" height="360" loading="lazy" decoding="async">${play}${c.bvid==="BV1hPmXzTERa"?'<span class="cue">00:01　敬礼</span>':""}${c.duration ? `<span class="c-time">${esc(c.duration)}</span>` : ''}</span>`;
     const inside = pic + words;
     return `<article class="c-clip rise" style="--i:${i % 3}">${video
       ? `${inside}<a class="m-link" href="${esc(url)}" download>下载视频</a>`
@@ -47,9 +47,9 @@ window.BangbangWorks = (() => {
         <div class="c-list">${list.length?collection(list):empty(["还没有切片"],"#/submit?kind=clip","投稿")}</div></section>
       <section class="a-sec" id="smStickersSec">${heading('表情包', `<a class="m-link" href="#/submit?kind=sticker">投一张表情包${arrow}</a>`)}
         <div class="c-stickers">${stickers.length ? stickers.map((g, i) => `<article class="c-sticker rise" style="--i:${i % 5}">
-          <button type="button" class="c-look" data-sm-lb="${Number(g.id)}" aria-label="看大图：${esc(g.title)}"><img src="${esc(g.image_url)}" alt="${esc(g.title)}" loading="lazy" decoding="async"></button>
+          <button type="button" class="c-look" data-sm-lb="${Number(g.id)}" aria-label="看大图：${esc(g.title)}"><img src="${esc(safeLink(g.image_url))}" alt="${esc(g.title)}" loading="lazy" decoding="async"></button>
           <b>${esc(g.title)}</b><small>${esc(g.author_nick || '水友')}</small>
-          <div><button type="button" data-sm-copy="${esc(g.image_url)}">复制</button><a href="${esc(g.image_url)}" download data-sm-dl="${Number(g.id)}">保存</a></div></article>`).join('')
+          <div><button type="button" data-sm-copy="${esc(safeLink(g.image_url))}">复制</button><a href="${esc(safeLink(g.image_url))}" download data-sm-dl="${Number(g.id)}">保存</a></div></article>`).join('')
         : ''}</div></section>`;
   }
   function paintClips(view,html){swap(view,html,'.c-page',['.c-pills','.c-list','.c-stickers']);window.Cinema88.mount(view)}
@@ -62,8 +62,8 @@ window.BangbangWorks = (() => {
       : g.kind === 'wallpaper' && (g.aspect === 'mobile') === (filter === 'mobile'));
   }
   const work = g => ({ratio: g.aspect === 'mobile' ? 1.5 : g.aspect === 'square' ? 1 : .62, html: `<article class="g-shot rise">
-    <button type="button" class="c-look" data-sm-lb="${Number(g.id)}" aria-label="看大图：${esc(g.title)}"><img src="${esc(g.image_url)}" alt="${esc(g.title)}" loading="lazy" decoding="async"></button>
-    <div class="g-by"><b>${esc(g.title)}</b><small>${esc(g.author_nick || '水友')}${g.kind === 'fanart' ? ' · 二创' : ''}</small><a href="${esc(g.image_url)}" download data-sm-dl="${Number(g.id)}">存原图</a></div></article>`});
+    <button type="button" class="c-look" data-sm-lb="${Number(g.id)}" aria-label="看大图：${esc(g.title)}"><img src="${esc(safeLink(g.image_url))}" alt="${esc(g.title)}" loading="lazy" decoding="async"></button>
+    <div class="g-by"><b>${esc(g.title)}</b><small>${esc(g.author_nick || '水友')}${g.kind === 'fanart' ? ' · 二创' : ''}</small><a href="${esc(safeLink(g.image_url))}" download data-sm-dl="${Number(g.id)}">存原图</a></div></article>`});
 
   function gallery(data, ui) {
     cols = columns();
@@ -91,7 +91,7 @@ window.BangbangWorks = (() => {
   };
   const field = (id, label, input, tip = '') => `<div class="s-field"><label for="${id}">${label}${tip ? ` <small>${tip}</small>` : ''}</label>${input}</div>`;
   const signed = field('sNick', '你的署名', '<input id="sNick" name="author_nick" maxlength="24" autocomplete="nickname">', '可不填');
-  const file = (need, text) => `<div class="s-field"><label for="sFile">${text} <small>${need ? '' : '可不填，'}PNG、JPG、WebP、GIF，8MB 以内</small></label>
+  const file = (need, text) => `<div class="s-field"><label for="sFile">${text} <small>${need ? '' : '可不填，'}PNG、JPG、WebP 限 8MB，GIF 限 3MB</small></label>
     <div class="s-file"><img alt="" hidden><span>点这里选图，或者拖进来</span><input id="sFile" name="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif"${need ? ' required' : ''} aria-describedby="sHint"></div></div>`;
   const forms = {
     clip: field('sUrl', '视频链接', '<input id="sUrl" name="url" type="url" required inputmode="url" placeholder="https://">', 'B站、抖音、虎牙都可以')
@@ -139,7 +139,7 @@ window.BangbangWorks = (() => {
       hint.textContent = '';
       const f = pick.files[0];
       if (!f) return;
-      const bad = !/^image\/(png|jpeg|webp|gif)$/.test(f.type) ? '这个文件不是支持的图片格式' : f.size > 8 * 1024 * 1024 ? '图片超过 8MB 了，换一张小一点的' : '';
+      const bad = !/^image\/(png|jpeg|webp|gif)$/.test(f.type) ? '这个文件不是支持的图片格式' : f.type === 'image/gif' && f.size > 3 * 1024 * 1024 ? '动图 GIF 不能超过 3MB' : f.size > 8 * 1024 * 1024 ? '图片超过 8MB 了，换一张小一点的' : '';
       if (bad) { hint.textContent = bad; pick.value = ''; return; }
       const reader = new FileReader();
       reader.onload = () => { if (pick.files[0] === f) { pic.src = reader.result; pic.hidden = false; tip.textContent = f.name; } };

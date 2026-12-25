@@ -35,15 +35,28 @@ window.BangbangArchive=(()=>{
     return '<details class="note87"><summary><svg viewBox="0 0 64 56" aria-hidden="true"><path d="'+drawings[Math.max(0,key)]+'"/></svg>'+esc(item.term)+'<i></i></summary><div><p>'+esc(meaning)+'</p>'+
     (item.example?'<q>'+esc(item.example)+'</q>':'')+(item.bvid?'<div class="row87">'+(item.bvid==='BV14rUTzMEaY'?voice('foshan87','面试原声'):'')+source(item.bvid,Number(item.at)||0)+'</div>':key===2?source('BV1hPmXzTERa',1):key===3?'<div class="row87">'+voice('voice87','清唱')+source('BV1MvUjzPEsK',0)+'</div>':'')+'</div></details>'
   }
+  // 主站的梗百科可能为空。分站保留七条故事，新投稿按词条合并。
+  const stories = [
+    {term: "开机密码", category: "直播趣事", meaning: "了了忘了笔记本的开机密码，急了好一阵，最后终于登录成功。", featureRank: 1},
+    {term: "知了", category: "粉丝称呼", meaning: "喜欢了了的水友们共同的名字。", featureRank: 2},
+    {term: "迟到敬礼", category: "直播趣事", meaning: "来晚了的了了，先向大家敬了个礼。", featureRank: 3},
+    {term: "书包佬", category: "直播趣事", meaning: "了了的粤语清唱，水友把这段切片取名为「温柔版书包佬」。", featureRank: 4},
+    {category: "初见与日常", term: "十分打十一分", meaning: "佛山面试时，蛋神请了了给他的颜值打分。听到十一分，他又追问了一遍。", bvid: "BV14rUTzMEaY", at: 15},
+    {category: "初见与日常", term: "第一次开播", meaning: "第一次开播，了了拿纸巾擦了擦眼泪，又笑了。", bvid: "BV1jfUTzdEW5", at: 218},
+    {category: "初见与日常", term: "和花生米一起练舞", meaning: "两个人站在镜子前，一起跟着节拍练动作。", bvid: "BV1xhUvzUEYL", at: 912}
+  ]
   const pageSize=6
   function index87(list){
     const clean=v=>String(v??'').normalize('NFKC').toLowerCase().replace(/\s/g,'')
-    const seen=new Set()
-    const all=list.filter(m=>{
-      const key=clean(m.term)
-      if(!key||seen.has(key))return false
-      seen.add(key);return true
-    })
+    const merged = new Map(stories.map(item => [clean(item.term), item]))
+    const seen = new Set()
+    for (const item of list) {
+      const key = clean(item.term)
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      merged.set(key, { ...merged.get(key), ...item })
+    }
+    const all = [...merged.values()]
     const rank=m=>Number.isFinite(m.featureRank)?m.featureRank:Infinity
     const featured=[...all].sort((a,b)=>rank(a)-rank(b)).slice(0,4)
     const categories=[...new Set(all.map(m=>m.category).filter(Boolean))]
@@ -106,10 +119,10 @@ window.BangbangArchive=(()=>{
     const s=data.star,room=encodeURIComponent(s.room_id||'31460383')
     return `<div class="folio87">
     <section class="spread87">
-      <button class="photo87" type="button" aria-label="树下的了了"><img src="${dir}portrait87.webp" alt="树下的了了" fetchpriority="high" width="1440" height="1920"></button>
+      <button class="photo87" type="button" aria-label="树下的了了"><img loading="lazy" decoding="async" src="${dir}portrait87.webp" alt="树下的了了" fetchpriority="high" width="1440" height="1920"></button>
       <div class="identity87">
         <h2 aria-label="了如指掌"><span>了如指掌</span>${mark.outerHTML}<b>知了</b></h2>
-        <div class="by87">虎牙户外主播 <i>✦</i> <a href="https://nncm.top/data#/room/${room}" target="_blank" rel="noopener noreferrer">${esc(s.room_id)} ↗</a></div>
+        <div class="by87">虎牙户外主播 <i>✦</i> <a href="/data#/room/${room}" target="_blank" rel="noopener noreferrer">${esc(s.room_id)} ↗</a></div>
         <p>了了会唱歌，也会跳中国舞。来佛山面试时，她还在读大四。聊起户外徒步，她记得自己上次一爬就是四个小时。</p>
       </div>
       ${introduction()}

@@ -11,11 +11,16 @@ function asset(name){
  const file=path.join(__dirname,'../../stars/liaoliao/media',name);
  if(!fs.existsSync(file)||!fs.statSync(file).size)issues.push('缺少文件 '+name);
 }
+// 写真页复用了首页和档案中的原图，按 folio89.js 的实际映射校验。
+const folio=fs.readFileSync(path.join(__dirname,'../../stars/liaoliao/folio89.js'),'utf8');
+const shared=folio.match(/const originals\s*=\s*\{([^}]+)\}/)?.[1]||'';
+const originals=new Map([...shared.matchAll(/(\d+)\s*:\s*['"]([\w-]+)['"]/g)].map(([,id,name])=>[Number(id),name]));
 let liveCount=0;
 for(const [id,title,key,live=key!==false] of catalog){
  unique(ids,id,'照片编号');unique(keys,key||'portrait-'+id,'收藏标识');
  if(!title?.trim())issues.push('缺少照片标题 '+id);
- for(const suffix of ['.webp','-s.webp'])asset('folio/'+id+suffix);
+ asset('folio/'+id+'-s.webp');
+ asset((originals.has(id)?'../assets/'+originals.get(id):'folio/'+id)+'.webp');
  if(live){asset('folio/'+id+'.mp4');liveCount++}
 }
 for(const [title,line,group] of spreads){

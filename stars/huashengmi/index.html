@@ -1,64 +1,1252 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>花生米 · 日系毛绒手账活页站 | 牛牛宇宙</title>
-  <meta name="description" content="花生米独立多页日系毛绒手账站 — 米崽名场面剪报、毛绒贴纸口袋、高清壁纸与软木板暖心便签墙。">
-  <link rel="icon" type="image/png" href="/assets/logo.png">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fbfaf7">
+  <title>花生米的练舞室 · 宇宙可观测最强 3500 | 牛牛宇宙</title>
+  <meta name="description" content="花生米沉浸式全景独立站：花生米亲唱 BGM、真实跳舞桌宠、可导入本地照片的超级拍立得咕卡工坊、3D全息镭射小卡抽卡机、原声语音盒与真实留言墙。">
+  <link rel="icon" href="/assets/logo.png">
   <link rel="stylesheet" href="/assets/star-modules.css?v=__V_STAR_MOD_CSS__">
-  <link rel="stylesheet" href="/stars/huashengmi/style.css">
+  <link rel="stylesheet" href="/stars/huashengmi/style.css?v=__V_CSS__">
+  <link rel="stylesheet" href="/stars/huashengmi/pages.css?v=__V_CSS__">
+  <link rel="stylesheet" href="/stars/huashengmi/play.css?v=__V_CSS__">
+  <script type="importmap">
+    {
+      "imports": {
+        "/stars/huashengmi/pvz/src/main.js": "/stars/huashengmi/pvz/src/main.js?v=__V_JS__",
+        "/stars/huashengmi/pvz/src/art/sprites.js": "/stars/huashengmi/pvz/src/art/sprites.js?v=__V_JS__",
+        "/stars/huashengmi/pvz/src/audio/sfx.js": "/stars/huashengmi/pvz/src/audio/sfx.js?v=__V_JS__",
+        "/stars/huashengmi/pvz/src/engine/fixedLoop.js": "/stars/huashengmi/pvz/src/engine/fixedLoop.js?v=__V_JS__",
+        "/stars/huashengmi/pvz/src/model/catalog.js": "/stars/huashengmi/pvz/src/model/catalog.js?v=__V_JS__",
+        "/stars/huashengmi/pvz/src/model/storage.js": "/stars/huashengmi/pvz/src/model/storage.js?v=__V_JS__",
+        "/stars/huashengmi/pvz/src/ui/battleModals.js": "/stars/huashengmi/pvz/src/ui/battleModals.js?v=__V_JS__",
+        "/stars/huashengmi/pvz/src/ui/battleScreen.js": "/stars/huashengmi/pvz/src/ui/battleScreen.js?v=__V_JS__",
+        "/stars/huashengmi/pvz/src/ui/chooseScreen.js": "/stars/huashengmi/pvz/src/ui/chooseScreen.js?v=__V_JS__",
+        "/stars/huashengmi/pvz/src/ui/homeScreen.js": "/stars/huashengmi/pvz/src/ui/homeScreen.js?v=__V_JS__",
+        "/stars/huashengmi/pvz/src/ui/unitDetail.js": "/stars/huashengmi/pvz/src/ui/unitDetail.js?v=__V_JS__"
+      }
+    }
+  </script>
+  <script defer src="/assets/star-modules.js?v=__V_STAR_MOD_JS__"></script>
+  <script defer src="/stars/huashengmi/local-media.js?v=__V_JS__"></script>
+  <script defer src="/stars/huashengmi/profile.js?v=__V_JS__"></script>
+  <script defer src="/stars/huashengmi/pet.js?v=__V_JS__"></script>
+  <script defer src="/stars/huashengmi/studio.js?v=__V_JS__"></script>
+  <script defer src="/stars/huashengmi/clips-engine.js?v=__V_JS__"></script>
+  <script defer src="/stars/huashengmi/danmu-board.js?v=__V_JS__"></script>
+  <script defer src="/stars/huashengmi/tier-list.js?v=__V_JS__"></script>
+  <script defer src="/stars/huashengmi/app.js?v=__V_JS__"></script>
 </head>
-<body>
-  <div class="desk-shell">
-    <div class="desk-meta">
-      <a class="desk-back" href="/"><svg class="ni-ico ni-ico-l" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 8H3.5"/><path d="M7.5 4L3.5 8l4 4"/></svg>返回牛牛宇宙</a>
-      <div class="desk-status" id="hmLive"><i></i>正在翻开手账…</div>
-      <div class="desk-links">
-        <a href="https://www.huya.com/31456621" target="_blank" rel="noopener noreferrer">虎牙 31456621<svg class="ni-ico ni-ico-ur" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 11.2L11.2 4.8"/><path d="M5.8 4.8h5.4v5.4"/></svg></a>
-        <a href="/data">数据看板</a>
-        <a href="/admin">后台</a>
+<body class="cover-open">
+  <!-- V2 全屏开场封面（点击空白、点底部箭头、或下滑/滚轮即可揭幕进入原练舞室主页） -->
+  <section class="hm-cover" id="hmCover" aria-label="花生米的练舞室开场封面">
+    <canvas class="hm-cover-paper" id="hmCoverPaper" aria-hidden="true"></canvas>
+    <div class="hm-cover-details" id="hmCoverDetails" aria-hidden="true"></div>
+
+    <div class="hm-cover-bar">
+      <div class="hm-cover-rail">
+        <button type="button" class="hm-cover-brand" id="hmCoverBrand" aria-label="进入花生米的练舞室">
+          <span class="hm-cover-brand-face" aria-hidden="true">
+            <img src="/stars/huashengmi/assets/pet-peanut.webp" width="30" height="30" alt="" decoding="async">
+          </span>
+          <span class="hm-cover-brand-name">米米</span>
+        </button>
+        <nav class="hm-cover-nav" aria-label="封面快捷导航" id="coverNav">
+          <a href="#/home" data-enter-home aria-current="page">首页</a>
+          <a href="#/archive">米米米米米</a>
+          <a href="#/clips">放映室</a>
+          <a href="#/arcade">游乐厅</a>
+          <a href="#/wall">米崽来信</a>
+          <button type="button" class="hm-cover-more-btn" id="coverMoreBtn" aria-expanded="false" aria-controls="coverMoreMenu">更多</button>
+          <svg class="hm-cover-brush" id="coverBrush" aria-hidden="true" viewBox="0 0 40 7"><path d="M2 5 Q18 1 38 4" stroke="currentColor" stroke-width="2.6" fill="none" stroke-linecap="round"/></svg>
+        </nav>
+        <button type="button" class="hm-cover-mobile-btn" id="coverMobileBtn" aria-expanded="false" aria-controls="coverMoreMenu" aria-label="展开全部频道">
+          <span>首页</span>
+          <svg viewBox="0 0 16 16" width="13" height="13" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+        </button>
+        <div class="hm-cover-bar-tools">
+          <button type="button" class="hm-cover-vinyl-btn" aria-label="打开星光留声机" data-playlist aria-haspopup="dialog" title="花生米星光留声机（亲唱 / 治愈白噪音）">
+            <span class="hm-cover-vinyl-disc" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+      <div class="hm-cover-popover" id="coverMoreMenu" hidden role="menu" aria-label="更多频道与入口">
+        <div class="hm-cover-pop-group hm-cover-pop-channels">
+          <a href="#/home" data-enter-home role="menuitem">首页 · 练舞室</a>
+          <a href="#/archive" role="menuitem">米米米米米</a>
+          <a href="#/clips" role="menuitem">放映室</a>
+          <a href="#/arcade" role="menuitem">游乐厅</a>
+          <a href="#/wall" role="menuitem">米崽来信</a>
+        </div>
+        <div class="hm-cover-pop-group">
+          <a href="#/gallery" role="menuitem">拍立得墙</a>
+          <a href="#/submit" role="menuitem">投喂站</a>
+        </div>
+        <div class="hm-cover-pop-group">
+          <a href="/data#/room/31456621" role="menuitem">数据看板</a>
+          <a href="/" role="menuitem">牛牛宇宙 ↗</a>
+        </div>
       </div>
     </div>
 
-    <!-- Physical Folder-Tab Binder Navigation -->
-    <nav class="binder-tabs" aria-label="手账活页索引">
-      <a class="bt-tab bt-1" href="#/home" data-route="home">01 手账首页</a>
-      <a class="bt-tab bt-2" href="#/archive" data-route="archive">02 档案入坑</a>
-      <a class="bt-tab bt-3" href="#/clips" data-route="clips">03 切片与表情</a>
-      <a class="bt-tab bt-4" href="#/gallery" data-route="gallery">04 相册图库</a>
-      <a class="bt-tab bt-5" href="#/wall" data-route="wall">05 应援便签墙</a>
-      <a class="bt-tab bt-6" href="#/submit" data-route="submit">06 水友投稿</a>
-    </nav>
-
-    <div class="binder-sheet">
-      <aside class="binder-rings" aria-hidden="true">
-        <span></span><span></span><span></span><span></span><span></span><span></span>
-      </aside>
-      <main class="binder-page" id="hmView">
-        <div class="hm-loading">正在整理花生米的活页手账…</div>
-      </main>
+    <div class="hm-cover-greet" id="hmCoverGreet">
+      <button type="button" class="hm-cover-headshot" id="hmCoverHeadshot" aria-label="重播封面入场" title="点击重播封面入场">
+        <span class="hm-cover-face">
+          <img src="/stars/huashengmi/assets/pet-peanut.webp" width="98" height="98" alt="戴黄帽的小花生米" fetchpriority="high" decoding="async">
+        </span>
+      </button>
+      <div class="hm-cover-title" role="heading" aria-level="1">
+        <span class="hm-cover-salute">Hi, I’m <strong>花生米</strong><span class="hm-cover-wave" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M13.5 3.8c3.3 0 5.3 2.4 4.3 5.5-.5 1.5-.5 2.7.2 4.1 1.3 2.7-.2 6.8-4.5 6.8s-5.8-4.1-4.5-6.8c.7-1.4.7-2.6.2-4.1-1-3.1 1-5.5 4.3-5.5Z" fill="#f3c56b" stroke="#9b6809" stroke-width="1.35" stroke-linejoin="round" transform="rotate(14 14 14)"/><path d="M11.6 10.6c1.2.4 2.5.4 3.7 0M11.1 15.8c1.5.5 3.2.5 4.7 0" stroke="#fff7e3" stroke-width="1.2" stroke-linecap="round" transform="rotate(14 14 14)"/><circle cx="12.1" cy="12.7" r=".95" fill="#5c3512" transform="rotate(14 14 14)"/><circle cx="15.2" cy="12.7" r=".95" fill="#5c3512" transform="rotate(14 14 14)"/><path d="M12.9 14.1q.8.7 1.6 0" stroke="#5c3512" stroke-width="1" stroke-linecap="round" transform="rotate(14 14 14)"/><path d="M22.2 5.2q.5 1.7 2.2 2.2-1.7.5-2.2 2.2-.5-1.7-2.2-2.2 1.7-.5 2.2-2.2Z" fill="#d49b2a"/></svg></span></span>
+        <span class="hm-cover-phrase">
+          <span>今天，想和你<em>一起跳</em></span>
+          <a class="hm-cover-song" id="hmCoverSong" href="#/clips" aria-label="去放映室看舞台">
+            <b aria-hidden="true">✦</b>
+            <span id="hmCoverSongName">下一支舞</span>
+            <i aria-hidden="true"></i>
+          </a>
+        </span>
+      </div>
+      <p class="hm-cover-byline">PEANUT’S DANCE CLUB <span>·</span> K-POP &amp; COVERS</p>
+      <div class="hm-cover-postscript">
+        <p class="hm-cover-quote-en" lang="en">Make passion a daily rhythm, and every leap will echo back.</p>
+        <q>把热爱练成习惯，每一次起跳都有回响。</q>
+        <div class="hm-cover-metrics" id="hmCoverMetrics">
+          <a class="hm-cover-live" id="hmCoverLiveLink" href="https://www.huya.com/31456621" target="_blank" rel="noopener noreferrer">
+            <span class="hm-cover-live-dot" id="hmCoverLiveDot" hidden aria-hidden="true"></span>
+            <span id="hmCoverLiveText">虎牙 31456621</span>
+          </a>
+          <i class="hm-cover-sep" id="hmCoverStageSep" aria-hidden="true">·</i>
+          <span id="hmCoverStageCount">4 支舞台</span>
+          <i class="hm-cover-sep" id="hmCoverDaysSep" aria-hidden="true">·</i>
+          <span id="hmCoverLiveDays">相伴 8 天</span>
+        </div>
+      </div>
+      <div class="hm-cover-quick" aria-label="常用入口">
+        <a href="https://www.huya.com/31456621" target="_blank" rel="noopener noreferrer" aria-label="虎牙直播间">
+          <svg viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.6" fill="none" aria-hidden="true"><rect x="3" y="7" width="18" height="14" rx="4"/><path d="m8 2 4 5 4-5M8 12v3m8-3v3"/></svg>
+        </a>
+        <a href="#/clips" aria-label="放映室">
+          <svg viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.6" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/></svg>
+        </a>
+        <button type="button" data-playlist aria-haspopup="dialog" aria-label="留声机">
+          <svg viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.6" fill="none" aria-hidden="true"><path d="M9 17V5l11-2v12M9 9l11-2"/><ellipse cx="6" cy="17.5" rx="3" ry="2.5"/><ellipse cx="17" cy="15.5" rx="3" ry="2.5"/></svg>
+        </button>
+        <a href="#/gallery" aria-label="拍立得墙">
+          <svg viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.6" fill="none" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9q0-2 1-2Z"/><circle cx="12" cy="13" r="4"/></svg>
+        </a>
+        <a href="#/wall" aria-label="米崽来信">
+          <svg viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.6" fill="none" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m3 7 9 6 9-6"/></svg>
+        </a>
+        <a href="#/arcade" aria-label="游乐厅">
+          <svg viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.6" fill="none" aria-hidden="true"><path d="M6 6h12q3 0 4 10 0 5-4 2l-3-3H9l-3 3q-5 3-4-2Q3 6 6 6Zm0 5h4m-2-2v4m8-1.5h.3m1.6-2h.3"/></svg>
+        </a>
+      </div>
     </div>
+
+    <button type="button" class="hm-cover-jump" id="hmCoverJump" aria-label="点击、滚轮或上滑进入练舞室" title="点击、滚轮或上滑进入练舞室">
+      <svg viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.6" fill="none" aria-hidden="true"><path d="m5 9 7 6 7-6"/></svg>
+    </button>
+    <button type="button" class="hm-cover-motion" id="hmCoverMotionToggle" aria-pressed="false" aria-label="暂停封面装饰动效" title="暂停封面装饰动效">
+      <svg class="hm-ico-pause" viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7" fill="none" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+      <svg class="hm-ico-play" viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7" fill="none" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>
+    </button>
+  </section>
+
+  <!-- 全站固定沉浸全景背景（原本主页完整保留，封面揭幕后直接呈现） -->
+  <div class="pano-backdrop" id="panoBackdrop" aria-hidden="true">
+    <div class="pano-slides" id="panoSlides"></div>
+    <div class="pano-veil"></div>
   </div>
 
-  <dialog class="hm-dialog" id="submitDialog">
-    <div class="hd-head">
-      <h3 id="sdTitle">往手账里贴新内容</h3>
-      <button type="button" class="hd-x" id="sdClose" aria-label="关闭">✕</button>
+  <!-- 真实粉丝留言飘屏层（封面期间静默，进入主页后恢复） -->
+  <div class="notes-drift-layer" id="notesDriftLayer" aria-hidden="true"></div>
+
+  <header class="masthead">
+    <a class="brand" href="#/home" id="brandLogo" title="回到首页（连点 3 下解锁秘密纸条）">
+      <img src="/stars/huashengmi/assets/logo.webp?v=2" width="197" height="59" alt="花生米" decoding="async">
+    </a>
+    <nav aria-label="花生米分站">
+      <a href="#/home" aria-current="page">练舞室</a>
+      <a href="#/archive">米米米米米</a>
+      <a href="#/clips">放映室</a>
+      <a href="#/gallery">拍立得墙</a>
+      <a href="#/arcade">游乐厅</a>
+      <a href="#/wall">米崽来信</a>
+      <a href="#/submit">投喂站</a>
+    </nav>
+    <div class="tools">
+      <button type="button" class="vinyl-pill" id="vinylPill" aria-label="打开星光留声机" data-playlist aria-haspopup="dialog" title="花生米星光留声机（亲唱 / 治愈白噪音）">
+        <span class="vinyl-disc" id="vinylDisc" aria-hidden="true"></span>
+        <span class="vinyl-txt" id="vinylTxt">星光留声机</span>
+      </button>
+      <a class="room-data" href="/data#/room/31456621">数据看板</a>
+      <a class="back-cosmos" href="/">牛牛宇宙 ↗</a>
     </div>
-    <form class="hd-body" id="submitForm"></form>
+  </header>
+
+  <main>
+    <div id="home">
+      <!-- 全景沉浸主舞台 -->
+      <section class="pano-hero" id="heroStage" aria-label="花生米的练舞室全景舞台">
+        <button type="button" class="disco-hotspot" id="discoBtn" aria-label="点亮练舞室迪斯科球，触发舞台派对彩蛋" title="点一下迪斯科球 ✨">
+          <span class="disco-ring" aria-hidden="true"></span>
+          <span class="disco-tip" aria-hidden="true">✨ 点亮舞台派对</span>
+        </button>
+        <div class="disco-party" id="discoParty" aria-hidden="true"></div>
+
+        <div class="pano-hero-inner">
+          <div class="pano-hero-left">
+            <div class="hero-live-pill" id="heroLivePill"><i></i><span id="heroLiveText">正在连接练舞室…</span></div>
+            <h1 class="hero-title"><img src="/stars/huashengmi/assets/title.webp" alt="花生米的练舞室 · Peanut’s Dance Club" width="1060" height="803" loading="lazy" decoding="async"></h1>
+            <p class="hero-greeting" id="greeting" aria-live="polite">米崽们，准备好了吗？</p>
+            <div class="hero-actions">
+              <a class="hero-btn-primary" href="https://www.huya.com/31456621" target="_blank" rel="noopener noreferrer">
+                <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M3 3Q3 1 5 2L18 9Q19.5 10 18 11L5 18Q3 19 3 17Z"/></svg>
+                去虎牙直播间
+              </a>
+              <a class="hero-btn-glass" href="#/arcade">🎮 进入游乐厅 →</a>
+            </div>
+
+            <!-- 全景背景切换控制条（移至左侧按钮下方，不遮挡右侧毛绒米崽面部） -->
+            <div class="pano-pager" role="group" aria-label="切换全站全景背景">
+              <button type="button" id="scenePrev" aria-label="上一张全景背景">←</button>
+              <span class="pano-idx" id="panoIdx">01</span>
+              <span class="pano-bar"><i id="panoBarFill"></i></span>
+              <span class="pano-total" id="panoTotal">03</span>
+              <button type="button" id="sceneNext" aria-label="下一张全景背景">→</button>
+              <span class="pano-label" id="panoLabel">阳光练舞室</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 三张毛绒入口卡 -->
+      <div class="shortcuts">
+        <button type="button" data-playlist aria-haspopup="dialog" class="disc">
+          <img src="/stars/huashengmi/assets/disc.webp" alt="" loading="lazy" decoding="async">
+          <span>星光留声机</span>
+        </button>
+        <a class="tv" href="#/clips">
+          <img src="/stars/huashengmi/assets/tv.webp" alt="" loading="lazy" decoding="async">
+          <span>整活放映室</span>
+        </a>
+        <a class="letter" href="#/wall">
+          <img src="/stars/huashengmi/assets/puppy.webp" alt="" loading="lazy" decoding="async">
+          <span>米崽来信</span>
+        </a>
+      </div>
+
+      <!-- 首页清爽快捷条：今日打卡 + 快捷寄一条真实留言（所有小游戏与工坊统一收纳至顶部「游乐厅」频道） -->
+      <section class="wow-dock wow-dock-slim" aria-label="练舞室快捷互动">
+        <div class="wow-dock-head" style="margin-bottom:10px">
+          <div class="arcade-left">
+            <button type="button" class="checkin-pill" id="hmCheckinBtn">🐾 今日练舞室打卡</button>
+            <span class="arcade-stats" id="hmVisitorStats">正在同步练舞室人气数据…</span>
+          </div>
+          <div class="wow-quick-tools">
+            <a class="club-pill is-yellow" href="#/arcade" style="text-decoration:none">🎮 全部小游戏 &amp; 工坊 →</a>
+            <button type="button" class="club-pill is-pink" id="driftToggleBtn" aria-pressed="true">💌 真实留言飘屏：开</button>
+          </div>
+        </div>
+
+        <!-- 快捷寄一条真实留言（直接写入后端真实留言墙 + 立刻飘过全景背景） -->
+        <form class="quick-note-bar" id="quickNoteForm" method="post">
+          <span class="qn-label">💌 寄一句真实应援（同步上墙 + 全景飘屏）</span>
+          <input type="text" name="nick" required maxlength="24" placeholder="米崽昵称" aria-label="米崽昵称">
+          <input type="text" name="content" required minlength="2" maxlength="140" placeholder="写一句给花生米的真实留言，立刻飘过练舞室全景…" aria-label="留言内容">
+          <button type="submit" id="quickNoteSubmit" disabled>🐾 发送上墙</button>
+        </form>
+      </section>
+    </div>
+
+    <div class="content">
+      <section id="live" hidden>
+        <div class="profile">
+          <img id="avatar" src="/stars/huashengmi/cover.jpg" alt="" width="64" height="64" loading="lazy" decoding="async">
+          <div>
+            <h2>花生米 <span id="status"></span></h2>
+            <p id="bio"></p>
+            <div class="profile-tags" id="profileTags" role="group" aria-label="主播人设标签"></div>
+          </div>
+        </div>
+        <div class="stats">
+          <div>今日直播<strong id="duration"></strong></div>
+          <div>今日弹幕<strong id="chats"></strong></div>
+          <a href="/data#/room/31456621">数据看板 ↗</a>
+        </div>
+      </section>
+      <div id="message" role="status">
+        <span>正在读取主播动态…</span>
+        <button type="button" id="retry" class="sm-btn" hidden>重新连接</button>
+      </div>
+      <div id="hmView"></div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="footer-links">
+      <a href="/">返回牛牛宇宙</a>
+      <a href="https://www.huya.com/31456621" target="_blank" rel="noopener noreferrer">虎牙 31456621 ↗</a>
+      <a href="https://www.bilibili.com/video/BV1fWU3zKE16/" target="_blank" rel="noopener noreferrer">B站舞蹈合集 ↗</a>
+      <a href="/data#/room/31456621">数据看板</a>
+      <a href="/admin">管理员后台</a>
+    </div>
+    <div class="footer-credit">
+      <span>花生米的练舞室 · 粉丝共建主题页（By <strong>Lvvvv</strong>）</span>
+      <span class="footer-contact">问题反馈和优化建议，欢迎联系邮箱：<strong>lvvvvhxh@gmail.com</strong></span>
+      <span class="footer-disclaimer">非官方粉丝资料与互动整理站 · 直播数据、视频切片及相关素材版权均归主播与原作者/原平台所有</span>
+    </div>
+  </footer>
+
+  <!-- ==================== 弹窗 1：花生米星光留声机（入站欢迎原声 / 亲唱 B 站直达歌单 / 8 款治愈白噪音 / 本机歌单） ==================== -->
+  <dialog id="playlist" aria-labelledby="playlistTitle">
+    <form method="dialog"><button type="submit" aria-label="关闭留声机">×</button></form>
+    <h2 id="playlistTitle">🎧 花生米星光留声机</h2>
+    <p class="pl-sub">入站欢迎原声 · 亲唱 B 站直达歌单（新标签打开不离开当前页）· 8 款治愈白噪音</p>
+
+    <div class="bgm-mode-tabs" id="bgmModeTabs" role="group" aria-label="音乐频道">
+      <button type="button" data-bgm-tab="bili" class="is-on">🎤 亲唱直达</button>
+      <button type="button" data-bgm-tab="vocal">♪ 本地歌单</button>
+      <button type="button" data-bgm-tab="noise">🌿 治愈白噪音</button>
+    </div>
+
+    <div class="bgm-player-card">
+      <div class="bgm-turntable">
+        <div class="bgm-vinyl" id="bgmVinylBig">
+          <img src="/stars/huashengmi/assets/pet-peanut.webp" alt="" loading="lazy" decoding="async">
+        </div>
+        <div class="bgm-meta">
+          <strong id="bgmTrackTitle">暂无托管曲目</strong>
+          <span id="bgmTrackSub">可点下方亲唱直达去 B 站听，或导入本地音频 / 听白噪音</span>
+          <div class="bgm-controls">
+            <button type="button" id="bgmWelcomeBtn" class="is-main" title="重播花生米入站欢迎原声">📣 播放欢迎原声</button>
+            <span class="bgm-local-controls" id="bgmLocalControls" hidden>
+              <button type="button" id="bgmPrevBtn" aria-label="上一首">⏮</button>
+              <button type="button" id="bgmPlayBtn" class="is-main" aria-label="播放或暂停">▶ 播放</button>
+              <button type="button" id="bgmNextBtn" aria-label="下一首">⏭</button>
+              <button type="button" id="bgmLoopBtn" title="切换自动连播 / 单曲循环">🔁 连播</button>
+            </span>
+          </div>
+          <label class="bgm-vol-row" id="bgmVolRow" hidden>
+            <span>🔈 音量</span>
+            <input type="range" id="bgmVolRange" min="0" max="100" value="5">
+            <em id="bgmVolVal">5%</em>
+          </label>
+        </div>
+      </div>
+
+      <!-- 频道 1：花生米亲唱 B 站直达歌单（新标签打开，当前页不跳转 + 支持水友公开投稿、管理员精选收录） -->
+      <div id="bgmPaneBili">
+        <div class="bgm-kpop-tip">🎤 点击曲目会在新标签页打开 B 站播放，当前练舞室页面不会跳转离开；欢迎水友补充花生米亲唱 B 站链接（提交即公开为切片，管理员精选后收入本歌单）。</div>
+        <div class="bgm-track-list" id="bgmBiliList"></div>
+        <div class="bgm-submit-wrap">
+          <button type="button" class="bgm-submit-toggle" id="bgmBiliSubmitToggle">➕ 补充花生米亲唱（B站链接 · 提交公开 / 精选收录）</button>
+          <form class="bgm-submit-form" id="bgmBiliSubmitForm" hidden>
+            <input type="text" name="title" aria-label="亲唱歌名" required maxlength="40" placeholder="歌名（例如：小幸运 - 花生米亲唱）">
+            <input type="url" name="url" aria-label="B站视频链接" required placeholder="B站视频链接（https://www.bilibili.com/video/BV...）">
+            <input type="text" name="author_nick" aria-label="你的署名（选填，已登录账号将自动使用认证署名）" maxlength="24" placeholder="你的署名（选填，登录账号将使用认证署名）">
+            <div class="bgm-submit-foot">
+              <span>提交即公开为切片，管理员精选后才收入本歌单；已登录账号署名由服务端认证替换。</span>
+              <button type="submit" id="bgmBiliSubmitBtn">📨 公开提交</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- 频道 2：本机导入歌单（仅保存在当前浏览器） -->
+      <div id="bgmPaneVocal" hidden>
+        <div class="bgm-kpop-tip">ℹ️ 为尊重与保护音乐版权，站内暂不托管翻唱或商用歌曲音频。你仍可导入本机音频（仅保存在当前浏览器）或切换到「亲唱直达 / 治愈白噪音」。</div>
+        <div class="bgm-track-list" id="bgmTrackList"></div>
+        <div class="bgm-submit-wrap">
+          <button type="button" class="bgm-submit-toggle" id="bgmSubmitToggle">➕ 导入本地歌曲</button>
+          <form class="bgm-submit-form" id="bgmSubmitForm" hidden>
+            <input type="text" name="title" aria-label="歌曲名" required maxlength="40" placeholder="歌名（例如：小幸运 - 花生米亲唱）">
+            <input type="text" name="nick" aria-label="昵称（选填）" maxlength="20" placeholder="昵称（选填）">
+            <label class="diy-upload-btn is-primary">
+              📂 选择本地音频（MP3 / WAV / OGG / M4A）
+              <input type="file" id="bgmLocalAudioFile" accept="audio/*" class="local-file">
+            </label>
+            <div class="vc-sub-file-tip" id="bgmLocalFileTip" hidden></div>
+            <div class="bgm-submit-foot">
+              <span>歌曲仅保存在当前浏览器，清除网站数据后会移除。</span>
+              <button type="submit" id="bgmSubmitBtn">加入本机歌单</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- 频道 2：8 款治愈白噪音（可独立开启，也可叠在亲唱歌曲底下当环境底噪） -->
+      <div id="bgmPaneNoise" hidden>
+        <div class="bgm-kpop-tip">🌿 可独立开启，也可以叠加在亲唱音乐底下当练舞室氛围白噪音（再点已开启项可关闭）</div>
+        <div class="bgm-noise-grid" id="bgmNoiseGrid"></div>
+        <label class="bgm-vol-row noise-row">
+          <span>🌿 白噪音音量</span>
+          <input type="range" id="bgmNoiseVolRange" min="0" max="100" value="28">
+          <em id="bgmNoiseVolVal">28%</em>
+        </label>
+      </div>
+    </div>
   </dialog>
 
-  <dialog class="hm-dialog hm-dialog-wide" id="lightboxDialog">
-    <div class="hd-head">
-      <h3 id="lbTitle">相片预览</h3>
-      <button type="button" class="hd-x" id="lbClose" aria-label="关闭">✕</button>
+  <!-- ==================== 弹窗 2：超级咕卡 & 拍立得贴贴工坊（支持本地导入照片/背景/贴纸 + 自由拖拽缩放旋转） ==================== -->
+  <dialog id="diyDialog" class="studio-dialog diy-dialog-wide" aria-labelledby="diyTitle">
+    <form method="dialog"><button type="submit" aria-label="关闭咕卡工坊">×</button></form>
+    <div class="st-head">
+      <span class="gc-kicker">SUPER GUKA &amp; POLAROID STUDIO · 支持本地导入</span>
+      <h2 id="diyTitle">📸 超级咕卡 &amp; 拍立得贴贴工坊</h2>
+      <p>自由导入本地照片/背景/贴纸，或直接使用<strong>拍立得墙真实照片</strong>当贴纸！拖动照片可移位，用 ↻ 和 ⤢ 手柄旋转或缩放。照片在本机处理。</p>
     </div>
-    <div class="hd-lb" id="lbBody"></div>
+    <div class="diy-layout">
+      <div class="diy-controls">
+        <!-- 本地导入快捷区 -->
+        <div class="diy-import-row">
+          <label class="diy-upload-btn is-primary">
+            📷 导入本地主照片
+            <input type="file" id="diyLocalPhoto" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" class="local-file">
+          </label>
+          <label class="diy-upload-btn">
+            🖼️ 导入本地背景
+            <input type="file" id="diyLocalBg" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" class="local-file">
+          </label>
+          <label class="diy-upload-btn">
+            ✨ 导入本地贴纸
+            <input type="file" id="diyLocalSticker" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" class="local-file">
+          </label>
+        </div>
+
+        <div class="st-label">1. 选择可爱相框款式（16 款卡通 / 可爱 / 搞怪风格）</div>
+        <div class="diy-pills" id="diyFramePills">
+          <button type="button" data-diy-frame="polaroid" class="is-on">🤍 经典拍立得</button>
+          <button type="button" data-diy-frame="toploader">💎 透明咕卡套</button>
+          <button type="button" data-diy-frame="lace">🍓 草莓花边</button>
+          <button type="button" data-diy-frame="tv">📺 粉色小电视</button>
+          <button type="button" data-diy-frame="film">🎞️ 复古胶片</button>
+          <button type="button" data-diy-frame="gingham">🎀 格纹胶带</button>
+          <button type="button" data-diy-frame="ticket">🎫 演唱会票根</button>
+          <button type="button" data-diy-frame="stamp">📮 邮票明信片</button>
+          <button type="button" data-diy-frame="holoframe">🌈 糖果镭射框</button>
+          <button type="button" data-diy-frame="minimal">🖼️ 极简画报</button>
+          <button type="button" data-diy-frame="comic">💥 漫画网点</button>
+          <button type="button" data-diy-frame="pixel">👾 像素掌机</button>
+          <button type="button" data-diy-frame="notebook">📒 卡通手账</button>
+          <button type="button" data-diy-frame="candy">🍬 糖果条纹</button>
+          <button type="button" data-diy-frame="pawframe">🐾 爪印奶油</button>
+          <button type="button" data-diy-frame="warning">⚠️ 搞怪警戒</button>
+        </div>
+
+        <div class="st-label">2. 选择可爱背景（默认空白画墙 · 15 款内置 + 支持本地导入，选中后可直接拖动）</div>
+        <div class="diy-pills" id="diyBgPills">
+          <button type="button" data-diy-bg="blank" class="is-on">🤍 空白画墙</button>
+          <button type="button" data-diy-bg="dance">☀️ 练舞室</button>
+          <button type="button" data-diy-bg="music">💿 唱片蓝</button>
+          <button type="button" data-diy-bg="cinema">🍿 放映厅</button>
+          <button type="button" data-diy-bg="strawberry">🍓 草莓格子</button>
+          <button type="button" data-diy-bg="picnic">🌸 樱粉野餐</button>
+          <button type="button" data-diy-bg="sky">☁️ 晴空云朵</button>
+          <button type="button" data-diy-bg="cheese">🧀 奶酪波点</button>
+          <button type="button" data-diy-bg="starry">🌙 紫粉星光</button>
+          <button type="button" data-diy-bg="lacecream">🎀 奶油蕾丝</button>
+          <button type="button" data-diy-bg="holo">🌈 K-Pop 镭射</button>
+          <button type="button" data-diy-bg="mint">🍵 薄荷奶绿</button>
+          <button type="button" data-diy-bg="comicdots">💬 漫画波点</button>
+          <button type="button" data-diy-bg="confetti">🎉 派对彩带</button>
+          <button type="button" data-diy-bg="rainbow">🍬 彩虹条纹</button>
+          <button type="button" data-diy-bg="pixelgrid">🎮 像素方格</button>
+        </div>
+
+        <div class="st-label">3. 添加贴纸、表情包与拍立得墙照片（点一下放进画布，自由拖拽缩放旋转）</div>
+        <div class="diy-st-tabs" id="diyStTabs">
+          <button type="button" data-st-tab="wall">📸 拍立得墙</button>
+          <button type="button" data-st-tab="stickers">😆 表情包</button>
+          <button type="button" data-st-tab="plush" class="is-on">🥜 毛绒角色</button>
+          <button type="button" data-st-tab="cute">🎀 少女可爱</button>
+          <button type="button" data-st-tab="food">🍰 干饭美食</button>
+          <button type="button" data-st-tab="goofy">🤪 搞怪抽象</button>
+          <button type="button" data-st-tab="meme">🐾 3500与梗</button>
+        </div>
+        <div class="diy-sticker-tray" id="diyStickerTray"></div>
+
+        <div class="diy-text-grid">
+          <div class="court-field">
+            <label for="diyCaption">拍立得配文</label>
+            <input type="text" id="diyCaption" aria-label="拍立得文案" maxlength="28" value="和宇宙可观测最强 3500 一起贴贴！">
+          </div>
+          <div class="court-field">
+            <label for="diySign">落款署名</label>
+            <input type="text" id="diySign" aria-label="拍立得署名" maxlength="16" value="米崽 🐾">
+          </div>
+        </div>
+
+        <div class="court-btn-row">
+          <button type="button" class="st-btn-primary" id="diyDownloadBtn">📥 下载高清纪念 PNG</button>
+          <button type="button" class="st-btn-soft" id="diyResetBtn">🧹 清空画墙</button>
+        </div>
+      </div>
+
+      <div class="diy-preview-col">
+        <div class="diy-preview">
+          <canvas id="diyCanvas" width="720" height="880" title="点击选中图层，直接拖拽摆放位置"></canvas>
+        </div>
+        <!-- 纯鼠标控制提示 & 快捷操作栏（无冗余滑块，直接画布鼠标操作） -->
+        <div class="diy-layer-bar" id="diyLayerBar">
+          <div class="diy-layer-head">
+            <span class="diy-layer-name" id="diyLayerName">鼠标操作：左键拖移位 · 滚轮缩放 · 右键拖 / 拖 ↻ 手柄旋转</span>
+            <button type="button" id="diyEditBgBtn" class="diy-bg-edit-btn">✋ 鼠标调背景</button>
+          </div>
+          <div class="diy-layer-sliders" id="diyLayerSliders" hidden>
+            <span class="diy-mouse-hint" id="diyMouseHint">🖱️ 左键拖移 · 滚轮缩放 · 拖 ↻ 或右键拖旋转</span>
+            <label class="diy-frame-picker" id="diyFramePicker" hidden title="拖动挑选动图表情包最可爱的一帧定格">
+              <span>🎞 选帧</span>
+              <input type="range" id="diyFrameSlider" min="0" max="0" step="1" value="0">
+              <em id="diyFrameVal">1/1</em>
+            </label>
+            <button type="button" id="diyFlipBtn" title="水平镜像翻转">↔ 镜像</button>
+            <button type="button" id="diyResetTfBtn" title="恢复默认位置/大小/角度">↺ 复位</button>
+            <button type="button" id="diyFrontBtn" title="置顶图层">⬆ 置顶</button>
+            <button type="button" id="diyDelLayerBtn" class="is-danger" title="删除选中项">🗑 删除</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </dialog>
 
-  <div class="hm-toast" id="hmToast" hidden></div>
-  <script src="/assets/star-modules.js?v=__V_STAR_MOD_JS__" defer></script>
-  <script src="/stars/huashengmi/app.js" defer></script>
+  <!-- ==================== 弹窗 3：3D 全息镭射 K-Pop 小卡祈愿机 & 集卡册（原神风流星动画/逐张展示/定轨UP/卡套DIY） ==================== -->
+  <dialog id="cardsDialog" class="studio-dialog holo-dialog-wide" aria-labelledby="cardsTitle">
+    <form method="dialog"><button type="submit" aria-label="关闭小卡抽卡机">×</button></form>
+    <div class="st-head">
+      <span class="gc-kicker">3D HOLOGRAPHIC WISH · 练舞室祈愿小卡机</span>
+      <h2 id="cardsTitle">✨ 3D 全息镭射小卡 &amp; 祈愿集卡册</h2>
+      <p>内置<strong>星空流星祈愿动画 &amp; 逐张独立揭晓</strong>、<strong>10 抽必出 SSR+ / 30 抽金光 UR 保底</strong>、<strong>心愿定轨 UP</strong>、<strong>重复觉醒鎏金镀膜</strong>与<strong>单卡沉浸赏析 + 痛卡套</strong>！</p>
+    </div>
+
+    <!-- 身份档案条 & 每日签到 · 免费锦鲤首抽 -->
+    <div class="wish-profile-bar" id="wishProfileBar">
+      <div class="wish-profile-left">
+        <span class="wish-profile-badge" id="wishProfileBadge">🐾 游客本地档案</span>
+        <a class="wish-profile-login" id="wishProfileLoginLink" href="/" target="_blank" rel="noopener">登录主站可按账号隔离 →</a>
+        <span class="wish-daily-meta" id="wishDailyMeta">今日签到送 +3 星辉 + 8 亲密度，并解锁「每日锦鲤一抽」免费抽奖</span>
+      </div>
+      <div class="wish-profile-right">
+        <button type="button" class="wish-daily-btn is-checkin" id="wishDailyKoiBtn">📅 每日签到 · 解锁免费锦鲤首抽</button>
+      </div>
+    </div>
+
+    <!-- 祈愿保底状态条 + 音效/战绩/爆率开关 -->
+    <div class="wish-hud">
+      <div class="wish-stat">🌟 距金光 UR 保底 <strong id="wishUrPity">30 抽</strong></div>
+      <div class="wish-stat">💜 距紫光 SSR+ 保底 <strong id="wishSsrPity">10 抽</strong></div>
+      <div class="wish-stat">✨ 米粒星辉 <strong id="wishDust">0</strong></div>
+      <div class="wish-stat">🎲 累计祈愿 <strong id="wishTotal">0 抽</strong></div>
+      <button type="button" class="wish-target-pill" id="wishTargetPill" title="点击可清除心愿定轨，或在下方卡册点击卡片的「定轨」按钮设置">🎯 心愿定轨：<strong id="wishTargetName">未定轨</strong></button>
+      <div class="wish-hud-actions">
+        <button type="button" class="wish-rate-btn" id="wishSfxToggle" aria-pressed="true" title="开关祈愿星空音效">🔊 音效开</button>
+        <button type="button" class="wish-rate-btn" id="wishHistoryToggle" aria-expanded="false">📜 欧气战绩</button>
+        <button type="button" class="wish-rate-btn" id="wishRatesToggle" aria-expanded="false">📊 爆率说明</button>
+        <button type="button" class="wish-rate-btn" id="wishBackupToggle" aria-expanded="false">💾 存档码</button>
+      </div>
+    </div>
+
+    <!-- 本地存档导出/导入面板 -->
+    <div class="wish-rates-box wish-backup-box" id="wishBackupBox" hidden>
+      <div><strong>💾 本地娱乐存档码（换设备迁移小卡册 / 签到 / 桌宠 / 点赞标记）</strong></div>
+      <p class="wish-backup-tip">所有抽卡、每日签到、桌宠与点赞防重复状态均保存在本机浏览器；已登录水友会自动按账号隔离存档，换设备时可用下方存档码迁移。</p>
+      <div class="wish-backup-row">
+        <input type="text" id="wishBackupInput" placeholder="点击「复制存档码」导出，或粘贴 HSM4-... 存档码后点导入" autocomplete="off" spellcheck="false">
+        <button type="button" class="st-btn-soft" id="wishExportCodeBtn">📤 复制存档码</button>
+        <button type="button" class="st-btn-primary" id="wishImportCodeBtn">📥 导入存档码</button>
+      </div>
+    </div>
+
+    <!-- 祈愿欧气战绩 & 抽卡记录面板 -->
+    <div class="wish-rates-box wish-history-box" id="wishHistoryBox" hidden>
+      <div class="wish-hist-summary" id="wishHistSummary"></div>
+      <div class="wish-hist-list" id="wishHistList"></div>
+    </div>
+
+    <div class="wish-rates-box" id="wishRatesBox" hidden>
+      <div><strong>🎯 祈愿爆率、心愿定轨与觉醒机制</strong></div>
+      <div class="wish-rates-grid">
+        <span><b>UR ★★★★★（金光）</b>：基础 2.0%，第 24 抽起软保底递增，<b>30 抽必出金光 UR</b></span>
+        <span><b>SSR ★★★★（紫光）</b>：基础 10.0%，<b>每 10 抽必出 SSR 及以上</b></span>
+        <span><b>SR ★★★（粉蓝）</b>：33.0% · 重复转化 3 星辉</span>
+        <span><b>R ★★（日常）</b>：55.0% · 重复转化 1 星辉</span>
+      </div>
+      <div class="wish-rates-tip">
+        🎯 <b>心愿定轨 UP</b>：在卡册中为任意心仪卡片点「🎯 定轨」，抽到同稀有度时 <b>60% 概率直接命中定轨卡</b>！<br>
+        💎 <b>重复卡觉醒升阶</b>：同一张卡抽到 2 张解锁「碎钻闪卡镀膜」，3 张及以上解锁「满星鎏金流光框 + 皇冠徽章」，同时依旧转化米粒星辉（R=5 / SR=12 / SSR=28 / UR=50 可兑换未解锁卡）。<br>
+        📸 <b>拍立得墙联动</b>：照片按点赞数和排名动态评级入池。抽卡、卡册和星辉仅保存在本机，不涉及付费。
+      </div>
+    </div>
+
+    <!-- 5 大玩法分区导航栏 -->
+    <div class="wish-mode-tabs" id="wishModeTabs" role="tablist" aria-label="小卡玩法分区">
+      <button type="button" role="tab" class="is-on" aria-selected="true" data-wish-tab="wish">✨ 祈愿 &amp; 集卡册</button>
+      <button type="button" role="tab" aria-selected="false" data-wish-tab="album">📖 活页手账卡册</button>
+      <button type="button" role="tab" aria-selected="false" data-wish-tab="daily">🔮 每日锦鲤一抽 <em class="wish-tab-dot" id="wishDailyDot">免费</em></button>
+      <button type="button" role="tab" aria-selected="false" data-wish-tab="forge">⚗️ 异画熔炼工坊</button>
+      <button type="button" role="tab" aria-selected="false" data-wish-tab="gift">🎁 盲盒互赠拆袋</button>
+    </div>
+
+    <!-- ===== 分区 1：主题 UP 卡池 + 3D 主卡台 + 集卡册 ===== -->
+    <section class="wish-tab-panel" id="wishTabWish" data-tab-panel="wish">
+      <!-- 限时主题 UP 卡池切换条 -->
+      <div class="wish-banner-bar" id="wishBannerBar" role="radiogroup" aria-label="切换限时主题 UP 卡池"></div>
+      <div class="wish-banner-note" id="wishBannerNote"></div>
+
+      <div class="holo-layout">
+        <div class="holo-stage-col">
+          <div class="holo-card-wrap" id="holoCardWrap">
+            <div class="wish-flash" id="wishFlash" hidden aria-hidden="true">
+              <span class="wish-meteor"></span>
+              <strong id="wishFlashText">🌟 金光出货！</strong>
+            </div>
+            <div class="holo-card" id="holoCard" data-rarity="UR" data-tier="1" data-sleeve="none" data-alt="">
+              <div class="holo-face holo-front">
+                <div class="holo-bg" id="holoBg"></div>
+                <img class="holo-char" id="holoImg" src="/stars/huashengmi/assets/pet-3500.webp" alt="" draggable="false" loading="lazy" decoding="async">
+                <div class="holo-top-row">
+                  <span class="holo-rarity" id="holoRarity">UR</span>
+                  <span class="holo-tier-badge" id="holoTierBadge" hidden>💎 碎钻</span>
+                  <span class="holo-no" id="holoNo">NO.001</span>
+                </div>
+                <div class="holo-bottom-glass">
+                  <div class="holo-stars" id="holoStars" aria-hidden="true">★★★★★</div>
+                  <strong id="holoName">宇宙可观测最强 3500 · 金光限定</strong>
+                  <span id="holoSub">3500米 练舞室镇馆限定闪卡</span>
+                </div>
+                <div class="holo-glare" aria-hidden="true"></div>
+                <div class="holo-sparkle-layer" aria-hidden="true"></div>
+                <div class="holo-sleeve-deco" aria-hidden="true"></div>
+              </div>
+              <div class="holo-face holo-back">
+                <span class="holo-back-kicker">PEANUT'S DANCE CLUB · OFFICIAL PHOTOCARD</span>
+                <h3 id="holoBackTitle">宇宙可观测最强 3500</h3>
+                <p class="holo-back-note" id="holoBackNote">宇宙可观测最强 3500 闪亮登场！今天也要在练舞室陪米崽快乐加倍！</p>
+                <div class="holo-back-meta" id="holoBackMeta">持有 0 张 · 尚未解锁</div>
+                <div class="holo-back-foot">
+                  <span id="holoBackNo">NO.001</span>
+                  <span>虎牙 31456621 🐾</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="holo-btn-row">
+            <button type="button" class="st-btn-primary" id="holoDraw1Btn">✨ 祈愿单抽</button>
+            <button type="button" class="st-btn-wish10" id="holoDraw10Btn">🌟 十连祈愿（必出SSR+）</button>
+          </div>
+          <div class="holo-sub-btn-row">
+            <button type="button" class="st-btn-soft" id="holoSoloBtn">🔍 360° 独立展示</button>
+            <button type="button" class="st-btn-soft" id="holoFlipBtn" aria-controls="holoCard" aria-pressed="false">↻ 翻看背面</button>
+            <button type="button" class="st-btn-soft" id="holoExportBtn">💾 存高清卡图</button>
+          </div>
+        </div>
+
+        <div class="holo-binder-col">
+          <!-- 十连出货结果展台 -->
+          <div class="wish-ten-box" id="wishTenBox" hidden>
+            <div class="wish-ten-head">
+              <strong id="wishTenTitle">🌟 十连祈愿结果</strong>
+              <div class="wish-ten-head-acts">
+                <button type="button" id="wishTenReport">🖼️ 晒欧战报</button>
+                <button type="button" id="wishTenReplay">🎬 全屏光柱</button>
+                <button type="button" id="wishTenClose">收起</button>
+              </div>
+            </div>
+            <div class="wish-ten-grid" id="wishTenGrid"></div>
+          </div>
+
+          <div class="st-label binder-label">
+            <span>我的小卡集卡册（已收集 <strong id="holoProgress">0 / 14</strong> · 点卡片赏析或兑换）</span>
+            <span class="holo-sync-badge" id="holoSyncBadge">📸 已同步拍立得墙 0 张</span>
+          </div>
+          <div class="holo-filter-bar" id="holoFilterBar" role="group" aria-label="按稀有度筛选小卡">
+            <button type="button" class="is-on" aria-pressed="true" data-card-filter="ALL">全部</button>
+            <button type="button" aria-pressed="false" data-card-filter="UR">🌟 UR</button>
+            <button type="button" aria-pressed="false" data-card-filter="SSR">💜 SSR</button>
+            <button type="button" aria-pressed="false" data-card-filter="SR">💙 SR</button>
+            <button type="button" aria-pressed="false" data-card-filter="R">🤍 R</button>
+            <button type="button" aria-pressed="false" data-card-filter="PHOTO">📸 拍立得墙</button>
+            <button type="button" aria-pressed="false" data-card-filter="ALT">⚗️ 异画闪卡</button>
+            <button type="button" aria-pressed="false" data-card-filter="LOCKED">🔒 未解锁</button>
+          </div>
+          <div class="holo-binder-grid" id="holoBinderGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== 分区 2：📖 DIY 活页手账卡册（3×3 透明活页本） ===== -->
+    <section class="wish-tab-panel" id="wishTabAlbum" data-tab-panel="album" hidden>
+      <div class="album-toolbar">
+        <div class="album-page-nav">
+          <button type="button" class="st-btn-soft" id="albumPrevBtn">‹ 上一页</button>
+          <span class="album-page-ind" id="albumPageInd">第 1 / 2 页</span>
+          <button type="button" class="st-btn-soft" id="albumNextBtn">下一页 ›</button>
+          <button type="button" class="st-btn-soft" id="albumAddPageBtn">＋ 新建活页</button>
+        </div>
+        <div class="album-theme-pills" id="albumThemePills">
+          <button type="button" class="is-on" data-album-theme="cream">🌼 奶油格纹</button>
+          <button type="button" data-album-theme="sakura">🌸 樱粉波点</button>
+          <button type="button" data-album-theme="night">🌌 星空夜幕</button>
+          <button type="button" data-album-theme="kraft">📜 牛皮手账</button>
+        </div>
+        <div class="album-title-row">
+          <input type="text" id="albumTitleInput" maxlength="20" placeholder="给这一页手账起个标题（如：甜妹舞台页）" aria-label="活页标题">
+          <button type="button" class="st-btn-primary" id="albumExportBtn">📥 导出整页长图 PNG</button>
+        </div>
+      </div>
+      <div class="album-workspace">
+        <div class="album-book" id="albumBook" data-theme="cream">
+          <div class="album-rings" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="album-sheet">
+            <div class="album-sheet-head">
+              <strong id="albumSheetTitle">🌼 我的练舞室甜妹页</strong>
+              <span>点击任意透明卡袋放卡 / 换卡</span>
+            </div>
+            <div class="album-grid" id="albumGrid"></div>
+          </div>
+        </div>
+        <div class="album-picker-col">
+          <div class="st-label"><span>📦 挑选已收集小卡放入当前选中的卡袋（<strong id="albumSlotLabel">第 1 格</strong>）</span></div>
+          <div class="album-picker-actions">
+            <button type="button" class="st-btn-soft" id="albumAutoFillBtn">✨ 一键自动填满本页</button>
+            <button type="button" class="st-btn-soft" id="albumClearSlotBtn">🧹 清空选中卡袋</button>
+          </div>
+          <div class="album-picker-grid" id="albumPickerGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== 分区 3：🔮 每日免费锦鲤一抽 & 运势签 ===== -->
+    <section class="wish-tab-panel" id="wishTabDaily" data-tab-panel="daily" hidden>
+      <div class="daily-shrine" id="dailyShrine">
+        <div class="daily-head">
+          <span class="gc-kicker">DAILY KOI WISH · 每日免费好运占卜</span>
+          <h3>🔮 今日练舞室锦鲤首抽 &amp; 运势签</h3>
+          <p>每天首次来练舞室可免费领 1 抽好运小卡，同时解锁今日干饭推荐、幸运 K-Pop 舞台与桌宠亲密度 +12！</p>
+        </div>
+        <div class="daily-body" id="dailyBody"></div>
+      </div>
+    </section>
+
+    <!-- ===== 分区 4：⚗️ 隐藏异画卡熔炼工坊（三合一炼金） ===== -->
+    <section class="wish-tab-panel" id="wishTabForge" data-tab-panel="forge" hidden>
+      <div class="forge-box">
+        <div class="forge-head">
+          <div>
+            <h3>⚗️ 星光异画熔炼工坊（3 张多余重复卡 → 1 张隐藏异画闪卡）</h3>
+            <p>仅消耗持有 ≥ 2 张的多余重复卡（绝不扣掉你的最后 1 张收藏卡！），随机熔炼出 <strong>🎞️ 复古胶片 / ⚡ 赛博霓虹 / 🌸 樱粉星云 / ✨ 金箔浮雕</strong> 4 款隐藏异画闪卡！</p>
+          </div>
+          <span class="holo-sync-badge" id="forgeAltCount">⚗️ 已解锁异画 0 张</span>
+        </div>
+        <div class="forge-cauldron">
+          <div class="forge-slots" id="forgeSlots"></div>
+          <div class="forge-cta-row">
+            <button type="button" class="st-btn-wish10" id="forgeRunBtn" disabled>⚗️ 选择 3 张多余重复卡即可熔炼</button>
+            <button type="button" class="st-btn-soft" id="forgeAutoBtn">⚡ 一键放入 3 张多余卡</button>
+            <button type="button" class="st-btn-soft" id="forgeClearBtn">清空槽位</button>
+          </div>
+        </div>
+        <div class="st-label"><span>💎 可投入的多余重复卡（点击投入熔炼槽）</span></div>
+        <div class="forge-source-grid" id="forgeSourceGrid"></div>
+      </div>
+    </section>
+
+    <!-- ===== 分区 5：🎁 盲盒互赠 & 撕开快递袋拆卡 ===== -->
+    <section class="wish-tab-panel" id="wishTabGift" data-tab-panel="gift" hidden>
+      <div class="gift-layout">
+        <div class="gift-panel">
+          <h3>📤 打包一张重复卡寄给米崽</h3>
+          <p class="gift-tip">从你多余的重复卡里挑 1 张，写上赠言生成专属口令，发给好友或群友即可体验「撕快递袋」拆卡！</p>
+          <div class="gift-form-row">
+            <label>选择要寄出的多余卡
+              <select id="giftCardSelect"></select>
+            </label>
+            <label>你的署名
+              <input type="text" id="giftFromInput" maxlength="18" placeholder="如：热心米崽">
+            </label>
+          </div>
+          <label class="gift-msg-label">附赠纸条寄语
+            <input type="text" id="giftMsgInput" maxlength="60" placeholder="如：送你一张练舞室好运小卡，祝你下一发必出金！">
+          </label>
+          <div class="gift-btn-row">
+            <button type="button" class="st-btn-primary" id="giftPackBtn">🎁 打包生成盲盒口令</button>
+            <button type="button" class="st-btn-soft" id="giftCopyBtn" hidden>📋 一键复制口令</button>
+          </div>
+          <textarea id="giftOutCode" class="gift-code-area" rows="2" readonly hidden aria-label="生成的盲盒口令"></textarea>
+        </div>
+
+        <div class="gift-panel is-receive">
+          <h3>📥 收到口令 · 撕开快递袋拆盲盒</h3>
+          <p class="gift-tip">粘贴好友发来的 <code>PEANUT-GIFT-...</code> 口令，或直接点下方试拆官方惊喜盲盒体验拆袋动画！</p>
+          <textarea id="giftInCode" class="gift-code-area" rows="2" placeholder="粘贴 PEANUT-GIFT-... 口令到这里"></textarea>
+          <div class="gift-btn-row">
+            <button type="button" class="st-btn-wish10" id="giftLoadBtn">📦 取出快递袋</button>
+            <button type="button" class="st-btn-soft" id="giftDemoBtn">🧪 试拆演示盲盒（不计入库存）</button>
+          </div>
+
+          <!-- 实体快递袋撕拉拆盒互动区 -->
+          <div class="gift-envelope" id="giftEnvelope" hidden>
+            <div class="gift-env-top">
+              <span class="gift-env-stamp">PEANUT EXPRESS · 练舞室速递 🐾</span>
+              <strong id="giftEnvFrom">来自：神秘米崽</strong>
+              <p id="giftEnvMsg">“祝你今天欧气爆棚！”</p>
+            </div>
+            <button type="button" class="gift-rip-strip" id="giftRipBtn">✂️ 点击沿着虚线撕开快递袋 · 拆出神秘小卡！</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </dialog>
+
+  <!-- ==================== 弹窗 3B：原神风祈愿演出剧场 & 每张小卡独立全屏展示台 ==================== -->
+  <dialog id="wishCinemaDialog" class="wish-cinema-dialog" aria-label="祈愿演出与小卡独立展示台">
+    <!-- 阶段 1：星空流星划过 + 蓝/紫/金转色演出 -->
+    <div class="wc-meteor-layer" id="wcMeteorLayer" hidden>
+      <canvas id="wcSkyCanvas" class="wc-sky-canvas" aria-hidden="true"></canvas>
+      <div class="wc-flash-veil" id="wcFlashVeil" aria-hidden="true"></div>
+      <div class="wc-meteor-hud">
+        <span class="wc-meteor-hint" id="wcMeteorHint">✨ 星光祈愿中…</span>
+        <button type="button" class="wc-skip-btn" id="wcMeteorSkipBtn">跳过动画 ⏭</button>
+      </div>
+    </div>
+
+    <!-- 阶段 2 / 独立赏析模式：单卡全屏聚光灯展示台 -->
+    <div class="wc-reveal-layer" id="wcRevealLayer" hidden data-rarity="UR">
+      <div class="wc-aurora-bg" aria-hidden="true"></div>
+      <div class="wc-sunbeams" aria-hidden="true"></div>
+      <div class="wc-particles" id="wcParticles" aria-hidden="true"></div>
+
+      <header class="wc-topbar">
+        <div class="wc-top-left">
+          <span class="wc-mode-badge" id="wcModeBadge">✨ 祈愿揭晓</span>
+          <div class="wc-pips" id="wcPips" aria-label="本轮出货进度"></div>
+        </div>
+        <div class="wc-top-right">
+          <button type="button" class="wc-top-btn" id="wcBackSummaryBtn" hidden>← 返回十连光柱</button>
+          <button type="button" class="wc-skip-btn" id="wcRevealSkipBtn" hidden>跳过余下 ⏭</button>
+          <button type="button" class="wc-close-btn" id="wcCloseBtn" aria-label="关闭独立展示台">✕</button>
+        </div>
+      </header>
+
+      <main class="wc-stage-main" id="wcStageMain">
+        <button type="button" class="wc-nav-arrow is-prev" id="wcPrevCardBtn" hidden aria-label="上一张小卡">‹</button>
+
+        <div class="wc-showcase-body">
+          <div class="wc-card-pedestal" id="wcCardPedestal">
+            <div class="wc-card-halo" aria-hidden="true"></div>
+            <div class="holo-card wc-hero-card" id="wcHeroCard" data-rarity="UR" data-tier="1" data-sleeve="none" data-alt="">
+              <div class="holo-face holo-front">
+                <div class="holo-bg" id="wcBg"></div>
+                <img class="holo-char" id="wcImg" src="/stars/huashengmi/assets/pet-3500.webp" alt="" draggable="false" loading="lazy" decoding="async">
+                <div class="holo-top-row">
+                  <span class="holo-rarity" id="wcRarity">UR</span>
+                  <span class="holo-tier-badge" id="wcTierBadge" hidden>💎 碎钻</span>
+                  <span class="holo-live-badge" id="wcLiveBadge" hidden>🎬 LIVE</span>
+                  <span class="holo-no" id="wcNo">NO.001</span>
+                </div>
+                <div class="holo-bottom-glass">
+                  <div class="holo-stars" id="wcCardStars" aria-hidden="true">★★★★★</div>
+                  <strong id="wcCardName">宇宙可观测最强 3500</strong>
+                  <span id="wcCardSub">3500米 练舞室镇馆限定闪卡</span>
+                </div>
+                <div class="holo-glare" aria-hidden="true"></div>
+                <div class="holo-sparkle-layer" aria-hidden="true"></div>
+                <div class="holo-sleeve-deco" aria-hidden="true"></div>
+              </div>
+              <div class="holo-face holo-back">
+                <span class="holo-back-kicker">PEANUT'S DANCE CLUB · OFFICIAL PHOTOCARD</span>
+                <h3 id="wcBackTitle">宇宙可观测最强 3500</h3>
+                <p class="holo-back-note" id="wcBackNote"></p>
+                <!-- 手写签名笔迹描边动效 -->
+                <div class="holo-sig-wrap" aria-label="花生米手写签名">
+                  <svg class="holo-sig-svg" viewBox="0 0 260 54" width="210" height="44" aria-hidden="true">
+                    <path class="holo-sig-path" d="M18 40 C20 12, 42 8, 42 22 C42 34, 24 34, 22 26 M48 34 C54 22, 64 22, 62 34 C60 39, 72 34, 78 24 C82 34, 92 34, 98 24 C102 32, 114 32, 120 22 L122 36 M134 16 C144 12, 152 20, 144 27 C154 29, 152 42, 136 41 M162 20 C172 16, 174 28, 166 36 C174 36, 180 28, 186 24 C194 24, 194 38, 186 38 C178 38, 180 24, 186 24 M206 24 C214 24, 214 38, 206 38 C198 38, 200 24, 206 24 M228 24 C236 16, 246 26, 236 34 C228 39, 222 30, 228 24 Z" fill="none" stroke="#c87b1e" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  <span class="holo-sig-cap">Peanut 3500 · 亲签认证 🌼</span>
+                </div>
+                <div class="holo-back-meta" id="wcBackMeta"></div>
+                <div class="holo-back-foot">
+                  <span id="wcBackNo">NO.001</span>
+                  <span>虎牙 31456621 🐾</span>
+                </div>
+              </div>
+            </div>
+            <p class="wc-drag-hint">🖱️ 按住卡面可 360° 自由拖动旋转 · 单击翻面</p>
+          </div>
+
+          <div class="wc-info-panel">
+            <div class="wc-badges-row">
+              <span class="wc-rarity-pill" id="wcRarityPill">UR · 金光限定</span>
+              <span class="wc-alt-pill" id="wcAltPill" hidden>⚗️ 异画限定</span>
+              <span class="wc-new-pill" id="wcNewPill" hidden>✨ NEW 新收录</span>
+              <span class="wc-up-pill" id="wcUpPill" hidden>🎯 心愿定轨命中!</span>
+              <span class="wc-dust-pill" id="wcDustPill" hidden>✨ 重复转化 +3 星辉</span>
+              <span class="wc-awake-pill" id="wcAwakePill" hidden>👑 觉醒升阶!</span>
+            </div>
+            <div class="wc-star-row" id="wcStarRow" aria-hidden="true"></div>
+            <h2 class="wc-title" id="wcTitle">宇宙可观测最强 3500</h2>
+            <p class="wc-subtitle" id="wcSubtitle">3500米 练舞室镇馆限定闪卡</p>
+            <blockquote class="wc-note" id="wcNote"></blockquote>
+
+            <!-- 痛卡套装饰选择（单卡赏析与揭晓均可随时换套！） -->
+            <div class="wc-sleeve-bar" id="wcSleeveBar" role="group" aria-label="实体痛卡套样式">
+              <span class="wc-sleeve-label">🎀 痛卡套：</span>
+              <button type="button" class="is-on" data-sleeve="none">裸卡</button>
+              <button type="button" data-sleeve="clear">硬卡套</button>
+              <button type="button" data-sleeve="pearl">奶油珍珠</button>
+              <button type="button" data-sleeve="cyber">星光镭射</button>
+              <button type="button" data-sleeve="gold">3500鎏金</button>
+              <button type="button" data-sleeve="strawberry">🍓 草莓奶油</button>
+              <button type="button" data-sleeve="comic">💥 漫画搞怪</button>
+              <button type="button" data-sleeve="pixel">👾 像素掌机</button>
+              <button type="button" data-sleeve="catpaw">🐾 软萌爪印</button>
+              <button type="button" data-sleeve="rainbow">🌈 彩虹糖果</button>
+              <button type="button" data-sleeve="drool">💧 纸巾警戒</button>
+              <button type="button" data-sleeve="cloud">☁️ 晴空云朵</button>
+              <button type="button" data-sleeve="snack">🍿 干饭放映</button>
+            </div>
+
+            <div class="wc-action-row" id="wcSoloActions">
+              <button type="button" class="wc-act-btn" id="wcFlipBtn">↻ 翻看签背</button>
+              <button type="button" class="wc-act-btn" id="wcAutoTiltBtn" aria-pressed="false">🌀 360° 巡展</button>
+              <button type="button" class="wc-act-btn" id="wcFavBtn">📌 设为本命卡</button>
+              <button type="button" class="wc-act-btn" id="wcTargetBtn">🎯 设为定轨UP</button>
+              <button type="button" class="wc-act-btn is-accent" id="wcExportBtn">💾 保存高清卡图</button>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" class="wc-nav-arrow is-next" id="wcNextCardBtn" hidden aria-label="下一张小卡">›</button>
+      </main>
+
+      <footer class="wc-footer" id="wcRevealFooter">
+        <span class="wc-tap-tip" id="wcTapTip">点击空白处或按空格键继续揭晓下一张 →</span>
+        <button type="button" class="wc-next-cta" id="wcNextRevealBtn">下一张 →</button>
+      </footer>
+    </div>
+
+    <!-- 阶段 3：原神风十连光柱结算墙 -->
+    <div class="wc-summary-layer" id="wcSummaryLayer" hidden>
+      <div class="wc-aurora-bg is-summary" aria-hidden="true"></div>
+      <header class="wc-topbar">
+        <div class="wc-top-left">
+          <span class="wc-mode-badge is-gold">🌟 十连祈愿结算</span>
+          <span class="wc-summary-meta" id="wcSummaryMeta">新收录 0 张 · 重复转化 +0 星辉 · 点击任意光柱可单独赏析</span>
+        </div>
+        <div class="wc-top-right">
+          <button type="button" class="wc-close-btn" id="wcSummaryCloseBtn" aria-label="返回卡册">✕</button>
+        </div>
+      </header>
+
+      <div class="wc-pillars-wrap">
+        <div class="wc-pillars" id="wcPillars"></div>
+      </div>
+
+      <footer class="wc-summary-footer">
+        <button type="button" class="st-btn-wish10" id="wcAgain10Btn">🌟 再来十连祈愿</button>
+        <button type="button" class="st-btn-primary" id="wcAgain1Btn">✨ 单抽一次</button>
+        <button type="button" class="wc-top-btn is-report" id="wcReportBtn">🖼️ 生成晒欧战报 PNG</button>
+        <button type="button" class="wc-top-btn" id="wcDoneBtn">返回集卡册</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- ==================== 弹窗 4：花生米原声语音盒（支持叠音、拼句连播、B 站投稿审核与本地导入） ==================== -->
+  <dialog id="voiceDialog" class="studio-dialog" aria-labelledby="voiceTitle">
+    <form method="dialog"><button type="submit" aria-label="关闭语音盒">×</button></form>
+    <div class="st-head">
+      <span class="gc-kicker">PEANUT SOUNDBOARD · 鬼畜叠音 · 本机语音 · B站投稿</span>
+      <h2 id="voiceTitle">🔊 花生米原声语音盒</h2>
+      <p>点击试听，开启鬼畜叠音后可同时播放多条语音，点「+」加入拼句队列连播；也支持投稿 B 站原声切片，管理员精选后收录展示。</p>
+    </div>
+
+    <div class="vc-toolbar">
+      <div class="diy-pills" id="vcCatPills"></div>
+      <div class="vc-modes">
+        <label class="vc-toggle"><input type="checkbox" id="vcOverlapCheck" checked> 🔥 鬼畜叠音</label>
+        <button type="button" class="st-btn-soft" id="vcRandomBtn">🎲 随机一句</button>
+        <button type="button" class="st-btn-soft" id="vcStopBtn">⏹ 停止语音</button>
+        <button type="button" class="st-btn-soft" id="vcBiliSubmitToggle">📺 B站语音投稿</button>
+        <button type="button" class="st-btn-primary" id="vcSubmitToggle">➕ 导入本地语音</button>
+      </div>
+    </div>
+
+    <form class="vc-submit-form" id="vcSubmitForm" hidden>
+      <div class="vc-sub-head">
+        <strong>🎙️ 添加到我的语音盒</strong>
+        <button type="button" id="vcSubmitCancel">收起</button>
+      </div>
+      <div class="vc-sub-grid">
+        <input type="text" name="label" aria-label="音频名称" required maxlength="40" placeholder="音频名称（必填，如：\花生米/ 绝美应援）">
+        <input type="text" name="nick" aria-label="署名（选填）" maxlength="24" placeholder="署名（选填）">
+        <select name="cat" aria-label="语音分类">
+          <option value="原声应援">原声应援</option>
+          <option value="日常甜言">日常甜言</option>
+          <option value="干饭整活">干饭整活</option>
+          <option value="抽象名言">抽象名言</option>
+        </select>
+      </div>
+      <div class="vc-sub-audio-row">
+        <label class="diy-upload-btn is-primary">
+          📂 选择本地音频（MP3 / WAV / OGG / M4A）
+          <input type="file" id="vcLocalAudioFile" accept="audio/*" class="local-file">
+        </label>
+      </div>
+      <div class="vc-sub-file-tip" id="vcLocalFileTip" hidden></div>
+      <div class="vc-sub-foot">
+        <span>语音仅保存在当前浏览器，清除网站数据后会移除。</span>
+        <button type="submit" class="st-btn-primary" id="vcSubmitBtn">保存到本机</button>
+      </div>
+    </form>
+
+    <form class="vc-submit-form" id="vcBiliSubmitForm" hidden>
+      <div class="vc-sub-head">
+        <strong>📺 投稿 B 站语音切片（提交即公开，管理员精选后收入本页）</strong>
+        <button type="button" id="vcBiliSubmitCancel">收起</button>
+      </div>
+      <div class="vc-sub-grid">
+        <input type="text" name="label" aria-label="语音标题" required maxlength="40" placeholder="语音标题（必填，如：\花生米/ 直播名场面）">
+        <input type="text" name="nick" aria-label="署名（选填，已登录账号将自动使用认证署名）" maxlength="24" placeholder="署名（选填，登录账号将使用认证署名）">
+        <select name="cat" aria-label="语音分类">
+          <option value="原声应援">原声应援</option>
+          <option value="日常甜言">日常甜言</option>
+          <option value="干饭整活">干饭整活</option>
+          <option value="抽象名言">抽象名言</option>
+        </select>
+      </div>
+      <div class="vc-sub-audio-row">
+        <input type="url" name="url" aria-label="B站视频链接" required placeholder="B站视频链接（https://www.bilibili.com/video/BV...）">
+      </div>
+      <div class="vc-sub-foot">
+        <span>提交即公开为切片，管理员精选后才收入本页语音盒；已登录账号署名由服务端认证替换。</span>
+        <button type="submit" class="st-btn-primary" id="vcBiliSubmitBtn">公开提交</button>
+      </div>
+    </form>
+
+    <div class="vc-grid" id="vcGrid"></div>
+
+    <div class="vc-bili-box" id="vcBiliBox" hidden>
+      <div class="st-label">📺 B 站语音直达（管理员精选 · 新标签打开）</div>
+      <div class="vc-bili-grid" id="vcBiliGrid"></div>
+    </div>
+
+    <div class="vc-pending-box" id="vcPendingBox" hidden>
+      <div class="st-label">🎙️ 我的本机语音</div>
+      <div class="vc-grid" id="vcPendingGrid"></div>
+    </div>
+
+    <div class="vc-queue-box">
+      <div class="vc-queue-head">
+        <strong>🎛️ 整活拼句连播队列（点按钮右上角 + 加入队列）</strong>
+        <div class="vc-queue-actions">
+          <button type="button" class="st-btn-primary" id="vcPlayQueueBtn">▶ 连播整句</button>
+          <button type="button" class="st-btn-soft" id="vcClearQueueBtn">清空</button>
+        </div>
+      </div>
+      <div class="vc-queue-items" id="vcQueueItems">暂无队列，点任意语音按钮旁的「+」拼出专属抽象连招～</div>
+    </div>
+  </dialog>
+
+  <!-- ==================== 弹窗 5：桌宠养成 / 跳舞舞台 / 衣橱图鉴 ==================== -->
+  <dialog id="petDexDialog" aria-labelledby="petDexTitle">
+    <form method="dialog"><button type="submit" aria-label="关闭图鉴">×</button></form>
+    <div class="dex-head">
+      <span class="gc-kicker">DANCING PET &amp; WARDROBE · 跳舞桌宠控制台</span>
+      <h2 id="petDexTitle">💃 跳舞桌宠 &amp; 毛绒衣橱</h2>
+      <p id="dexSummary">毛绒花生米 16 帧《恋爱的条件》高能编舞，点桌宠即可实时切倍速！还能摇干饭运势签、打 Call 应援、喂 5 种专属特效美食与哄睡互动～</p>
+      <div class="dex-profile-badge" id="dexProfileBadge">🐾 游客本地档案（登录主站可分账号保存）</div>
+    </div>
+
+    <div class="dex-dance-panel">
+      <div class="dex-sec-title">💃 桌宠专属舞步 · 《연애의 조건 (恋爱的条件)》</div>
+      <div class="dex-dance-list" id="dexDanceList"></div>
+      <div class="dex-speed-row">
+        <span>播放倍速：</span>
+        <button type="button" data-dance-speed="0.5">0.5x 慢放学舞</button>
+        <button type="button" data-dance-speed="1" class="is-on">1.0x 正常</button>
+        <button type="button" data-dance-speed="1.5">1.5x 加速</button>
+        <button type="button" data-dance-speed="2">2.0x 魔性整活</button>
+        <button type="button" id="dexStopDanceBtn">🚶 自由散步</button>
+        <button type="button" id="dexSleepBtn">🌙 哄睡小憩</button>
+      </div>
+    </div>
+
+    <div class="dex-level-card">
+      <div class="dex-lv-top">
+        <strong id="dexLvTitle">Lv.1 路人米崽</strong>
+        <span id="dexXpText">亲密度 0 / 30</span>
+      </div>
+      <div class="dex-bar-track"><i id="dexXpFill" class="dex-xp-fill"></i></div>
+      <div class="dex-meters">
+        <div>🍿 饱腹度 <strong id="dexHunger">80%</strong></div>
+        <div>💗 开心度 <strong id="dexMood">85%</strong></div>
+        <div>🧻 擦口水 <strong id="dexWipeNum">0 次</strong></div>
+        <div>🖐️ 摸头 <strong id="dexPatNum">0 次</strong></div>
+      </div>
+    </div>
+
+    <div class="dex-sec-title">毛绒整套穿搭</div>
+    <div class="dex-forms" id="dexForms"></div>
+
+    <div class="dex-sec-title">互动成就徽章（<span id="dexProgress">0 / 10</span>）</div>
+    <div class="dex-badges" id="dexBadges"></div>
+  </dialog>
+
+  <!-- ==================== 弹窗 6：三连点 Logo 秘密纸条 ==================== -->
+  <dialog id="secretDialog" aria-labelledby="secretTitle">
+    <form method="dialog"><button type="submit" aria-label="关闭秘密纸条">×</button></form>
+    <div class="sec-postcard">
+      <div class="sec-stamp" aria-hidden="true"><span>3500</span><small>POST</small></div>
+      <span class="gc-kicker">SECRET NOTE · 彩蛋触发</span>
+      <h2 id="secretTitle">花生米给米崽的秘密纸条</h2>
+      <div class="sec-letter" id="secretBody"></div>
+      <div class="sec-sign" id="secretSign">—— 宇宙可观测最强 3500 · 花生米 🌼🐾</div>
+    </div>
+  </dialog>
+
+  <!-- ==================== 弹窗 7：相册沉浸灯箱 ==================== -->
+  <dialog id="lightbox" aria-labelledby="photoTitle">
+    <form method="dialog"><button type="submit" aria-label="关闭图片">×</button></form>
+    <h2 id="photoTitle">相片预览</h2>
+    <img id="photo" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" decoding="async">
+    <div class="photo-tools">
+      <button type="button" aria-label="上一张" id="prev">←</button>
+      <span id="count" aria-live="polite"></span>
+      <a id="save" href="/stars/huashengmi/cover.jpg" download>下载原图</a>
+      <button type="button" aria-label="下一张" id="next">→</button>
+    </div>
+  </dialog>
+
+  <!-- ==================== 弹窗 9：虎牙直播间 31456621 弹幕榜单 ==================== -->
+  <dialog id="danmuBoardDialog" class="studio-dialog dm-dialog" aria-labelledby="dmBoardTitle">
+    <form method="dialog"><button type="submit" aria-label="关闭弹幕榜">×</button></form>
+    <div class="st-head">
+      <span class="gc-kicker">HUYA 31456621 · LIVE DANMU RANKING</span>
+      <h2 id="dmBoardTitle">🔥 虎牙直播间弹幕榜单</h2>
+      <p id="dmBoardStatus">虎牙 31456621 弹幕统计 · 支持今日 / 昨日 / 近 7 天 / 近 30 天</p>
+    </div>
+    <div class="dm-toolbar">
+      <div class="dm-ranges" id="dmRangeTabs" role="group" aria-label="时间范围"></div>
+      <button type="button" class="st-btn-soft" id="dmRefreshBtn">↻ 刷新</button>
+    </div>
+    <div class="dm-tabs" id="dmTypeTabs" role="tablist" aria-label="榜单类型"></div>
+    <div class="dm-body" id="dmBoardBody"></div>
+  </dialog>
+
+  <!-- ==================== 弹窗 10：《米的 Yes or Yes》翻跳舞台夯拉榜 ==================== -->
+  <dialog id="tierListDialog" class="studio-dialog tl-dialog" aria-labelledby="tlTitle">
+    <form method="dialog"><button type="submit" aria-label="关闭夯拉榜">×</button></form>
+    <div class="st-head">
+      <span class="gc-kicker">PEANUT STAGE TIER LIST · 翻跳舞台夯拉榜</span>
+      <h2 id="tlTitle">🏆 米的 Yes or Yes</h2>
+      <p>点击右侧卡片上的「▶ 看舞蹈」重温舞台，直接拖拽到左侧档位（或点选卡片再点左侧档位），完成后一键生成战报图！</p>
+    </div>
+    <div class="tl-toolbar">
+      <span class="tl-progress" id="tlProgress">已排 0 / 0</span>
+      <div class="tl-tool-btns">
+        <button type="button" class="st-btn-soft" id="tlAddToggle">➕ 自定义添加舞台</button>
+        <button type="button" class="st-btn-soft" id="tlResetBtn">↺ 重置榜单</button>
+        <button type="button" class="st-btn-primary" id="tlExportBtn">🖼️ 生成战报 PNG</button>
+      </div>
+    </div>
+    <form class="tl-add-form" id="tlAddForm" hidden>
+      <input type="text" name="title" required maxlength="32" placeholder="舞台 / 歌曲名称（如：Sticky 副歌翻跳）" aria-label="舞台名称">
+      <input type="url" name="url" placeholder="B站视频链接（选填）" aria-label="B站视频链接">
+      <button type="submit" class="st-btn-primary">加入待排池</button>
+    </form>
+    <div class="tl-split-layout">
+      <div class="tl-rows" id="tlRowsHost"></div>
+      <div class="tl-pool-wrap">
+        <div class="tl-pool-head">
+          <strong>🎬 待排舞台池</strong>
+          <span>拖回此处可退回</span>
+        </div>
+        <div class="tl-pool" id="tlPoolHost"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ==================== 弹窗 11：随机看一支舞 ==================== -->
+  <dialog id="randomDanceDialog" class="studio-dialog rd-dialog" aria-labelledby="rdTitle">
+    <form method="dialog"><button type="submit" aria-label="关闭随机看舞">×</button></form>
+    <div class="st-head">
+      <span class="gc-kicker">RANDOM STAGE · 随机考古</span>
+      <h2 id="rdTitle">🎲 随机看一支花生米的舞</h2>
+    </div>
+    <div class="rd-card-host" id="rdCardHost"></div>
+    <div class="rd-foot">
+      <button type="button" class="st-btn-soft" id="rdRollAgainBtn">🎲 再换一支</button>
+      <button type="button" class="st-btn-soft" data-open-tier>🏆 去排《米的 Yes or Yes》</button>
+    </div>
+  </dialog>
+
+  <!-- ==================== 弹窗 12：花生米大战僵尸 · 练舞院守卫记 ==================== -->
+  <dialog id="pvzGameDialog" class="pvz-theater-dialog" aria-labelledby="pvzTitle">
+    <div class="pvz-theater-shell">
+      <div class="pvz-theater-bar">
+        <div class="pvz-theater-title">
+          <span aria-hidden="true">🌻</span>
+          <h2 id="pvzTitle">花生米大战僵尸 · 练舞院守卫记</h2>
+        </div>
+        <div class="pvz-theater-actions">
+          <button type="button" class="pvz-theater-btn" id="pvzFullscreenBtn" aria-label="切换全屏">⛶ 全屏</button>
+          <button type="button" class="pvz-theater-btn is-close" id="pvzCloseBtn" aria-label="关闭游戏">× 关闭</button>
+        </div>
+      </div>
+      <div
+        id="pvzHost"
+        class="pvz-theater-frame"
+        role="region"
+        aria-label="花生米大战僵尸 · 练舞院守卫记"
+        data-css="/stars/huashengmi/pvz/styles/game.css?v=__V_CSS__"
+      ></div>
+    </div>
+  </dialog>
+
+  <!-- ==================== 跳舞/吃播/抽签/打Call互动毛绒桌宠 ==================== -->
+  <aside class="peanut-pet" id="peanutPet" aria-label="毛绒花生米跳舞互动桌宠">
+    <div class="pet-bubble" id="petBubble" hidden role="status" aria-live="polite"></div>
+    <button type="button" class="pet-crave" id="petCrave" hidden></button>
+    <div class="pet-stage" id="petStage">
+      <button type="button" class="pet-actor" id="petActor" aria-controls="petDock" aria-expanded="false" aria-label="毛绒花生米桌宠：跳舞时点击切倍速、头顶滑动摸头、按住拖拽">
+        <span class="pet-dance-glow" id="petDanceGlow" hidden aria-hidden="true"></span>
+        <span class="pet-eat-aura" id="petEatAura" hidden aria-hidden="true"></span>
+        <video class="pet-dance-vid" id="petDanceVid" hidden muted loop playsinline preload="metadata"></video>
+        <canvas class="pet-dance-canvas" id="petDanceCanvas" width="320" height="320" hidden aria-hidden="true"></canvas>
+        <img id="petImg" src="/stars/huashengmi/assets/pet-peanut.webp" width="122" height="122" alt="毛绒花生米" draggable="false">
+        <span class="pet-fx" id="petFx" aria-hidden="true"></span>
+        <span class="pet-drool" id="petDrool" hidden aria-hidden="true">💧</span>
+        <span class="pet-zzz" id="petZzz" hidden aria-hidden="true">Zzz</span>
+      </button>
+
+      <div class="pet-snack-tray" id="petSnackTray" hidden role="group" aria-label="选一份好吃的喂给毛绒花生米（每种都有专属特效）">
+        <button type="button" data-eat-snack="popcorn" title="爆米花（喷泉弹射特效）">🍿</button>
+        <button type="button" data-eat-snack="chicken" title="小炸鸡（热气香气特效）">🍗</button>
+        <button type="button" data-eat-snack="milktea" title="波霸奶茶（珍珠泡泡特效）">🧋</button>
+        <button type="button" data-eat-snack="cake" title="草莓蛋糕（花瓣爱心雨特效）">🍓</button>
+        <button type="button" data-eat-snack="bone" title="奶香小饼干（爪印星芒特效）">🦴</button>
+      </div>
+
+      <div class="pet-dock" id="petDock" hidden role="group" aria-label="桌宠互动栏">
+        <button type="button" id="petDanceBtn" title="毛绒花生米跳《恋爱的条件》">💃 跳舞</button>
+        <button type="button" id="petSpeedBtn" hidden title="点击切换跳舞倍速（1x / 1.5x / 2x / 0.5x）">⚡ 1x</button>
+        <button type="button" id="petWalkBtn" title="点击开启全屏自由散步，再次点击停止散步">🚶 自由散步</button>
+        <button type="button" id="petFeedBtn" title="喂桌宠吃东西（5种专属吃播特效）">🍽️ 吃东西</button>
+        <button type="button" id="petWipeBtn" title="递纸巾擦口水">🧻 擦口水</button>
+        <button type="button" id="petSleepBtn" title="搬小桌子趴桌上睡觉 / 叫醒">🌙 哄睡</button>
+        <button type="button" id="petOracleBtn" title="让桌宠帮你抽一张 3D 全息小卡（含原神风流星祈愿特效）">✨ 抽小卡</button>
+        <button type="button" id="petCheerBtn" title="开启应援棒彩虹打Call模式">✨ 打Call</button>
+        <button type="button" id="petDexBtn" title="跳舞控制台与毛绒穿搭衣橱">👗</button>
+        <button type="button" id="petMiniBtn" title="收起桌宠" aria-label="收起桌宠">−</button>
+      </div>
+    </div>
+    <button type="button" class="pet-mini-fab" id="petMiniFab" hidden aria-label="展开毛绒桌宠">
+      <img src="/stars/huashengmi/assets/pet-peanut.webp" width="36" height="36" alt="" loading="lazy" decoding="async">
+      <span>呼唤花生米</span>
+    </button>
+  </aside>
+
+  <div id="toast" role="status" hidden></div>
 </body>
 </html>

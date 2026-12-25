@@ -6,7 +6,7 @@
    const i=rest.findIndex(c=>c.bvid===key && c.platform==='bilibili');
    if(i<0)continue;
    const [c]=rest.splice(i,1),title=topics[key]?.[1]||c.title,src='/stars/liaoliao/media/'+name+'-88';
-   picks.push(`<button class="take88" data-type="${esc(topics[key]?.[0]||"精选")}" data-src="${src}" data-link="https://www.bilibili.com/video/${key}/?t=${start}" aria-pressed="${!picks.length}" aria-label="${esc(title)}"><span class="still88"><img src="${src}.jpg" alt=""><i>${String(picks.length+1).padStart(2,'0')}</i></span><span><b>${esc(title)}</b><small>${esc(c.author_nick||"")}<time>${String(Math.floor(duration/60)).padStart(2,'0')}:${String(duration%60).padStart(2,'0')}</time></small></span></button>`);
+   picks.push(`<button class="take88" data-type="${esc(topics[key]?.[0]||"精选")}" data-src="${src}" data-link="https://www.bilibili.com/video/${key}/?t=${start}" aria-pressed="${!picks.length}" aria-label="${esc(title)}"><span class="still88"><img loading="lazy" decoding="async" src="${src}.jpg" alt=""><i>${String(picks.length+1).padStart(2,'0')}</i></span><span><b>${esc(title)}</b><small>${esc(c.author_nick||"")}<time>${String(Math.floor(duration/60)).padStart(2,'0')}:${String(duration%60).padStart(2,'0')}</time></small></span></button>`);
   }
   const marks={
    户外:'M4 32L17 14l7 10 5-7 11 15ZM11 22l6-1 4 2M26 10a4 4 0 1 0 8 0 4 4 0 1 0-8 0M9 37h25',
@@ -22,7 +22,7 @@
    return `<article data-topic="${topic}" class="film84 row84"><a class="filmLink" href="${esc(safe(c.url))}" target="_blank" rel="noopener noreferrer"><span class="frame983"><svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${marks[topic]}"/></svg>${topic}</span><span class="filmText"><b>${esc(title)}</b>${c.author_nick?'<span class="byFilm">'+esc(c.author_nick)+'</span>':''}</span><time>${esc(c.duration||'')} ↗</time></a>${c.bvid?window.clipMarks?.(c.bvid)||'':''}</article>`;
   });
   const filters=['全部',...Object.keys(marks).filter(x=>rest.some(c=>category(c)===x))];
-  return `<div class="cinema88"><div class="counts981"><span>精选　${picks.length}</span><i>✦</i>${rows.length?`<button class="jump983">切片合集　${rows.length} <span>↓</span></button>`:""}</div>${picks.length?`<div class="theatre88"><div class="screen98"><div class="stage88"><video muted playsinline preload="none"></video><button class="start88" aria-label="播放片段"><div class="intro981"><em></em><strong></strong><small class="credit985"></small></div><span></span></button></div><div class="film98"><i></i><span aria-hidden="true"></span><time></time><a target="_blank" rel="noopener noreferrer">原片 ↗</a></div></div><div class="rail88">${picks.join('')}</div></div>`:''}
+  return `<div class="cinema88"><div class="counts981"><span>精选　${picks.length}</span><i>✦</i>${rows.length?`<button class="jump983">切片合集　${rows.length} <span>↓</span></button>`:""}</div>${picks.length?`<div class="theatre88"><div class="screen98"><div class="stage88"><video muted playsinline preload="metadata"></video><button class="start88" aria-label="播放片段"><div class="intro981"><em></em><strong></strong><small class="credit985"></small></div><span></span></button></div><div class="film98"><i></i><span aria-hidden="true"></span><time></time><a target="_blank" rel="noopener noreferrer">原片 ↗</a></div></div><div class="rail88">${picks.join('')}</div></div>`:''}
   ${rows.length?`<div class="shelf981" tabindex="-1"><h3>切片合集</h3><small>${rows.length} 段</small><input type="search" aria-label="搜索切片" placeholder="搜索切片"></div><div class="filter84">${filters.map((x,i)=>'<button type="button" aria-pressed="'+(!i)+'">'+x+'</button>').join('')}</div><div class="rows84"><template>${rows.join('')}</template></div><button class="more90" hidden>再看一些</button><p class="empty983" hidden>没有找到相关切片</p>`:''}</div>`;
  }
  let dispose;
@@ -127,7 +127,7 @@
    t.onpointerenter=e=>{
     if(e.pointerType!=='mouse'||!motion()||active||t===current)return;
     clearThumb();const v=document.createElement('video');thumb=v;
-    v.muted=v.loop=v.playsInline=true;v.src=t.dataset.src+'.mp4';
+    v.preload='metadata';v.muted=v.loop=v.playsInline=true;v.src=t.dataset.src+'.mp4';
     t.firstElementChild.append(v);v.play().catch(()=>{if(v===thumb)clearThumb()});
    };
    t.onpointerleave=clearThumb;

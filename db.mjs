@@ -1,5 +1,7 @@
+import { withReadBudget, AnalysisBusy } from './analysis-control.mjs';
 // PostgreSQL 16 异步连接池与统一表结构初始化（供 collector / server / cosmos / migrate-pg 共用）
 import pg from 'pg';
+import { observe, errorCode } from './runtime.mjs';
 
 const { Pool, types } = pg;
 
@@ -49,17 +51,108 @@ export function createDbPool(opts = {}) {
   });
 
   pool.on('error', (err) => {
-    console.error('[pg-pool] unexpected idle client error:', err.message);
+    console.error('[pg-pool] unexpected idle client error:', errorCode(err));
   });
 
-  async function qAll(sql, ...params) {
-    const r = await pool.query(toPgSql(sql), params);
-    return r.rows;
+  async function acquire() {
+    const start = performance.now();
+    const pending = pool.waitingCount;
+    try { return await pool.connect(); }
+    catch (err) { observe('db.acquireFailed'); throw err; }
+    finally { observe('db.wait', performance.now()-start, pending); }
+  }
+
+  async function timedAcquire(budget) {
+    const ms = budget();
+    let timer;
+    let expired = false;
+    const waiting = acquire().then(client => {
+      if (expired) client.release();
+      else return client;
+    });
+    try {
+      return await Promise.race([waiting, new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          expired = true;
+          reject(new AnalysisBusy('connectionTimeout'));
+        },ms);
+      })]);
+    } catch (err) {
+      if (err instanceof AnalysisBusy) throw err;
+      throw new AnalysisBusy('acquireFailed');
+    } finally { clearTimeout(timer); }
+  }
+
+  // One read-only transaction per occupied SQL slot, shared only within
+  // the same analysis. Always end it with ROLLBACK, even after successful reads.
+  function readSessions() {
+    const idle = [];
+    const clients = new Set();
+    async function read(budget, sql, params) {
+      let session = idle.pop();
+      if (!session) {
+        const client = await timedAcquire(budget);
+        clients.add(client);
+        const ms = budget();
+        await client.query('BEGIN READ ONLY; SET LOCAL statement_timeout = ' + ms);
+        session = { client, ms };
+      }
+      const ms = budget();
+      if (ms < session.ms) {
+        await session.client.query('SET LOCAL statement_timeout = ' + ms);
+        session.ms = ms;
+      }
+      const started = performance.now();
+      try {
+        const result = await session.client.query(sql,params);
+        idle.push(session);
+        return result.rows;
+      } catch (err) {
+        clients.delete(session.client);
+        try { await session.client.query('ROLLBACK'); session.client.release(); }
+        catch { session.client.release(true); }
+        throw err;
+      } finally {
+        observe('db.analysisSql',performance.now()-started);
+      }
+    }
+    async function close() {
+      await Promise.all([...clients].map(async client => {
+        let broken = false;
+        try { await client.query('ROLLBACK'); } catch { broken = true; }
+        client.release(broken);
+      }));
+    }
+    return { read, close };
+  }
+
+  function qAll(sql, ...params) {
+    return withReadBudget(async (budget, resources) => {
+      const start = performance.now();
+      try {
+        if (budget) {
+          if (!resources.has(pool)) resources.set(pool,readSessions());
+          return await resources.get(pool).read(budget,toPgSql(sql),params);
+        }
+        const client = await acquire();
+        const queryStart = performance.now();
+        try { return (await client.query(toPgSql(sql), params)).rows; }
+        finally {
+          observe('db.sql',performance.now()-queryStart);
+          client.release();
+        }
+      } catch (err) {
+        observe(err.code === '57014' ? 'db.timeout' : 'db.failed');
+        if (budget && err.code === '57014') throw new AnalysisBusy('sqlTimeout');
+        throw err;
+      } finally {
+        observe(budget ? 'db.analysisRead' : 'db.read', performance.now()-start);
+      }
+    }, pool.options.max);
   }
 
   async function qGet(sql, ...params) {
-    const r = await pool.query(toPgSql(sql), params);
-    return r.rows[0] || undefined;
+    return (await qAll(sql, ...params))[0];
   }
 
   async function qRun(sql, ...params) {
@@ -71,8 +164,25 @@ export function createDbPool(opts = {}) {
     };
   }
 
+  function isPgConnError(err) {
+    if (!err) return false;
+    const code = String(err.code || '');
+    if (code === '57P01' || code === '57P02' || code === '57P03' || code === '08000' || code === '08003' || code === '08006' || code === 'ECONNRESET' || code === 'EPIPE' || code === 'ETIMEDOUT') {
+      return true;
+    }
+    return /Connection terminated|terminating connection|Client has encountered a connection error|socket hang up/i.test(String(err.message || ''));
+  }
+
   async function withTx(fn) {
-    const client = await pool.connect();
+    const client = await acquire();
+    let clientErr = null;
+    let txErr = null;
+    const onClientError = (err) => {
+      clientErr = err || new Error('pg client error');
+      console.error('[pg-client] active tx client error:', errorCode(clientErr));
+    };
+    // pool.on('error') 不覆盖已被借出的活动连接；不挂载监听会在 PG 重启/断开时升级为 uncaughtException
+    client.on('error', onClientError);
     try {
       await client.query('BEGIN');
       const tx = {
@@ -89,13 +199,21 @@ export function createDbPool(opts = {}) {
         },
       };
       const res = await fn(tx);
+      if (clientErr) throw clientErr;
       await client.query('COMMIT');
       return res;
     } catch (e) {
-      try { await client.query('ROLLBACK'); } catch {}
+      txErr = e;
+      if (!clientErr && !isPgConnError(e)) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
       throw e;
     } finally {
-      client.release();
+      if (typeof client.removeListener === 'function') {
+        client.removeListener('error', onClientError);
+      }
+      const destroyErr = clientErr || (isPgConnError(txErr) ? txErr : undefined);
+      client.release(destroyErr);
     }
   }
 
@@ -293,6 +411,44 @@ export async function initPgSchema(db, opts = {}) {
       created_at BIGINT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS daily_songs (
+      id BIGSERIAL PRIMARY KEY,
+      star_slug TEXT NOT NULL,
+      title TEXT NOT NULL,
+      artist TEXT NOT NULL DEFAULT '',
+      display_date TEXT NOT NULL DEFAULT '',
+      audio_url TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 0,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS star_checkins (
+      star_slug TEXT NOT NULL,
+      day_key TEXT NOT NULL,
+      voter_key TEXT NOT NULL,
+      side TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (star_slug, day_key, voter_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS star_clip_likes (
+      star_slug TEXT NOT NULL,
+      clip_key TEXT NOT NULL,
+      voter_key TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (star_slug, clip_key, voter_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS star_votes (
+      star_slug TEXT NOT NULL,
+      target_key TEXT NOT NULL,
+      voter_key TEXT NOT NULL,
+      vote TEXT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      PRIMARY KEY (star_slug, target_key, voter_key)
+    );
+
     CREATE TABLE IF NOT EXISTS admin_users (
       id BIGSERIAL PRIMARY KEY,
       username TEXT NOT NULL UNIQUE,
@@ -328,6 +484,28 @@ export async function initPgSchema(db, opts = {}) {
       bvid TEXT NOT NULL,
       created_at BIGINT NOT NULL,
       PRIMARY KEY (star_slug, bvid)
+    );
+
+    CREATE TABLE IF NOT EXISTS bili_watch_ups (
+      id BIGSERIAL PRIMARY KEY,
+      mid TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL DEFAULT '',
+      face_url TEXT NOT NULL DEFAULT '',
+      space_url TEXT NOT NULL DEFAULT '',
+      bind_mode TEXT NOT NULL DEFAULT 'single',
+      star_slugs TEXT NOT NULL DEFAULT '[]',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      max_pages INTEGER NOT NULL DEFAULT 1,
+      exclude_keywords TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      last_sync_at BIGINT NOT NULL DEFAULT 0,
+      last_status TEXT NOT NULL DEFAULT '',
+      last_error TEXT NOT NULL DEFAULT '',
+      last_added INTEGER NOT NULL DEFAULT 0,
+      total_synced BIGINT NOT NULL DEFAULT 0,
+      added_by TEXT NOT NULL DEFAULT '',
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS banned_ips (
@@ -396,6 +574,25 @@ export async function initPgSchema(db, opts = {}) {
       updated_at BIGINT NOT NULL DEFAULT 0
     );
 
+    -- Only the Liyuxuan pond uses this opt-in. Absence of a row means off.
+    CREATE TABLE IF NOT EXISTS liyuxuan_weather_consents (
+      member_id BIGINT PRIMARY KEY REFERENCES member_users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS qiaoqiao_pets (
+      member_id BIGINT PRIMARY KEY REFERENCES member_users(id) ON DELETE CASCADE,
+      state JSONB,
+      revision BIGINT NOT NULL DEFAULT 0,
+      updated_at BIGINT NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS qiaoqiao_ballots (
+      week_start DATE NOT NULL,
+      member_id BIGINT NOT NULL REFERENCES member_users(id) ON DELETE CASCADE,
+      work_id TEXT NOT NULL,
+      PRIMARY KEY(week_start, member_id)
+    );
+
     CREATE TABLE IF NOT EXISTS member_sessions (
       token TEXT PRIMARY KEY,
       member_id BIGINT NOT NULL REFERENCES member_users(id) ON DELETE CASCADE,
@@ -415,21 +612,147 @@ export async function initPgSchema(db, opts = {}) {
       created_at BIGINT NOT NULL
     );
 
-    ALTER TABLE memes ADD COLUMN IF NOT EXISTS ip_hash TEXT NOT NULL DEFAULT '';
-    ALTER TABLE clips ADD COLUMN IF NOT EXISTS ip_hash TEXT NOT NULL DEFAULT '';
-    ALTER TABLE gallery_items ADD COLUMN IF NOT EXISTS ip_hash TEXT NOT NULL DEFAULT '';
+    CREATE TABLE IF NOT EXISTS member_wallets (
+      member_id BIGINT PRIMARY KEY REFERENCES member_users(id) ON DELETE CASCADE,
+      balance BIGINT NOT NULL DEFAULT 0 CHECK (balance >= 0),
+      total_earned BIGINT NOT NULL DEFAULT 0 CHECK (total_earned >= 0),
+      total_spent BIGINT NOT NULL DEFAULT 0 CHECK (total_spent >= 0),
+      updated_at BIGINT NOT NULL DEFAULT 0
+    );
 
-    ALTER TABLE wall_notes ADD COLUMN IF NOT EXISTS member_id BIGINT NOT NULL DEFAULT 0;
-    ALTER TABLE wall_notes ADD COLUMN IF NOT EXISTS member_verified INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE memes ADD COLUMN IF NOT EXISTS member_id BIGINT NOT NULL DEFAULT 0;
-    ALTER TABLE memes ADD COLUMN IF NOT EXISTS member_verified INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE clips ADD COLUMN IF NOT EXISTS member_id BIGINT NOT NULL DEFAULT 0;
-    ALTER TABLE clips ADD COLUMN IF NOT EXISTS member_verified INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE gallery_items ADD COLUMN IF NOT EXISTS member_id BIGINT NOT NULL DEFAULT 0;
-    ALTER TABLE gallery_items ADD COLUMN IF NOT EXISTS member_verified INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE community_contributors ADD COLUMN IF NOT EXISTS link_url_2 TEXT NOT NULL DEFAULT '';
-    ALTER TABLE community_contributors ADD COLUMN IF NOT EXISTS link_label_2 TEXT NOT NULL DEFAULT '';
-    ALTER TABLE chats ADD COLUMN IF NOT EXISTS is_verify SMALLINT NOT NULL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS member_wallet_transactions (
+      id BIGSERIAL PRIMARY KEY,
+      member_id BIGINT NOT NULL REFERENCES member_users(id) ON DELETE CASCADE,
+      delta BIGINT NOT NULL,
+      balance_after BIGINT NOT NULL CHECK (balance_after >= 0),
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      reference_key TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      UNIQUE (member_id, reference_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS member_cosmetics (
+      id BIGSERIAL PRIMARY KEY,
+      member_id BIGINT NOT NULL REFERENCES member_users(id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL,
+      category TEXT NOT NULL,
+      equipped INTEGER NOT NULL DEFAULT 0,
+      created_at BIGINT NOT NULL,
+      UNIQUE (member_id, item_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_member_cosmetics_member_category ON member_cosmetics(member_id, category, equipped);
+
+    CREATE TABLE IF NOT EXISTS member_exam_attempts (
+      id TEXT PRIMARY KEY,
+      member_id BIGINT NOT NULL REFERENCES member_users(id) ON DELETE CASCADE,
+      level TEXT NOT NULL,
+      questions_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      score INTEGER NOT NULL DEFAULT 0,
+      correct_count INTEGER NOT NULL DEFAULT 0,
+      total_count INTEGER NOT NULL,
+      reward BIGINT NOT NULL DEFAULT 0,
+      result_json TEXT NOT NULL DEFAULT '',
+      started_at BIGINT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      completed_at BIGINT NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_member_exam_history ON member_exam_attempts(member_id, started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_member_exam_pending ON member_exam_attempts(member_id, status, started_at DESC);
+
+    -- 每日一考：每日题目按北京时间日期定题（同一天所有用户同一题，零点自动换新）
+    CREATE TABLE IF NOT EXISTS member_daily_quiz_questions (
+      day_key TEXT PRIMARY KEY,
+      question_id TEXT NOT NULL,
+      question_json TEXT NOT NULL,
+      created_at BIGINT NOT NULL
+    );
+
+    -- 每日一考：答题记录（每人每天一条，correct=1 表示答对，用于累计答对天数）
+    -- actor_key: 登录用户 'm:<member_id>'，游客 'g:<guest_id>'；不登录也能答题
+    CREATE TABLE IF NOT EXISTS member_daily_quiz_answers (
+      actor_key TEXT NOT NULL,
+      member_id BIGINT REFERENCES member_users(id) ON DELETE SET NULL,
+      day_key TEXT NOT NULL,
+      correct INTEGER NOT NULL DEFAULT 0,
+      selected TEXT NOT NULL DEFAULT '',
+      answered_at BIGINT NOT NULL,
+      PRIMARY KEY (actor_key, day_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_quiz_answers_correct ON member_daily_quiz_answers(correct, member_id);
+
+    -- 每日一考·积分榜：刷新换题模式下每次答题累计积分（答对 +1、答错 -1）
+    -- 与 member_daily_quiz_answers（一天一题）分开：这里按 actor_key 累计净积分，可重答、可负分
+    -- actor_key: 登录用户 'm:<member_id>'，游客 'g:<guest_id>'
+    CREATE TABLE IF NOT EXISTS member_quiz_scores (
+      actor_key TEXT PRIMARY KEY,
+      member_id BIGINT REFERENCES member_users(id) ON DELETE SET NULL,
+      score INTEGER NOT NULL DEFAULT 0,
+      right_count INTEGER NOT NULL DEFAULT 0,
+      wrong_count INTEGER NOT NULL DEFAULT 0,
+      updated_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_quiz_scores_rank ON member_quiz_scores(score DESC, updated_at ASC);
+
+    -- ihu考试：一轮 = 私有题库中除去当日每日一考题目外的全部单选/多选题；题目顺序与选项打乱由 seed 派生，服务端逐题判题并计时
+    -- status: active 进行中 / completed 答完全部题目（可上榜）/ ended 提前结束 / abandoned 重开新轮或过期
+    -- 仅登录会员可参加，actor_key 固定为 'm:<member_id>'、member_id 非空；游客不创建回合、不写库；排行榜仅统计 completed 轮次
+    CREATE TABLE IF NOT EXISTS member_quiz_test_rounds (
+      id BIGSERIAL PRIMARY KEY,
+      round_key TEXT NOT NULL UNIQUE,
+      actor_key TEXT NOT NULL,
+      member_id BIGINT REFERENCES member_users(id) ON DELETE SET NULL,
+      seed BIGINT NOT NULL,
+      question_count INTEGER NOT NULL,
+      order_sig TEXT NOT NULL,
+      answered_count INTEGER NOT NULL DEFAULT 0,
+      right_count INTEGER NOT NULL DEFAULT 0,
+      wrong_count INTEGER NOT NULL DEFAULT 0,
+      first_answered_at BIGINT NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at BIGINT NOT NULL,
+      finished_at BIGINT NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_quiz_test_rounds_actor ON member_quiz_test_rounds(actor_key, status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_quiz_test_rounds_best ON member_quiz_test_rounds(member_id, right_count DESC, duration_ms ASC, finished_at ASC, id ASC) WHERE status = 'completed' AND member_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_quiz_test_rounds_cleanup ON member_quiz_test_rounds(created_at) WHERE status <> 'completed' OR member_id IS NULL;
+
+    DO $$
+    DECLARE
+      c RECORD;
+    BEGIN
+      FOR c IN
+        SELECT * FROM (VALUES
+          ('memes', 'ip_hash', 'TEXT NOT NULL DEFAULT '''''),
+          ('clips', 'ip_hash', 'TEXT NOT NULL DEFAULT '''''),
+          ('gallery_items', 'ip_hash', 'TEXT NOT NULL DEFAULT '''''),
+          ('wall_notes', 'member_id', 'BIGINT NOT NULL DEFAULT 0'),
+          ('wall_notes', 'member_verified', 'INTEGER NOT NULL DEFAULT 0'),
+          ('memes', 'member_id', 'BIGINT NOT NULL DEFAULT 0'),
+          ('memes', 'member_verified', 'INTEGER NOT NULL DEFAULT 0'),
+          ('clips', 'member_id', 'BIGINT NOT NULL DEFAULT 0'),
+          ('clips', 'member_verified', 'INTEGER NOT NULL DEFAULT 0'),
+          ('clips', 'up_mid', 'TEXT NOT NULL DEFAULT '''''),
+          ('gallery_items', 'member_id', 'BIGINT NOT NULL DEFAULT 0'),
+          ('gallery_items', 'member_verified', 'INTEGER NOT NULL DEFAULT 0'),
+          ('community_contributors', 'link_url_2', 'TEXT NOT NULL DEFAULT '''''),
+          ('community_contributors', 'link_label_2', 'TEXT NOT NULL DEFAULT '''''),
+          ('chats', 'is_verify', 'SMALLINT NOT NULL DEFAULT 0')
+        ) AS t(tbl, col, def)
+      LOOP
+        IF NOT EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = c.tbl
+            AND column_name = c.col
+        ) THEN
+          EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c.tbl, c.col, c.def);
+        END IF;
+      END LOOP;
+    END $$;
   `);
 
   // ===== 3. 轻索引（始终建立） =====
@@ -440,9 +763,13 @@ export async function initPgSchema(db, opts = {}) {
     CREATE INDEX IF NOT EXISTS idx_sessions_room_start ON live_sessions(room_id, start_ts);
     CREATE INDEX IF NOT EXISTS idx_clips_bvid ON clips(star_slug, bvid);
     CREATE INDEX IF NOT EXISTS idx_clips_star_status ON clips(star_slug, status, featured DESC, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_clips_source_status_created ON clips(source, status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_clips_up_mid ON clips(up_mid) WHERE up_mid <> '';
+    CREATE INDEX IF NOT EXISTS idx_bili_watch_ups_enabled ON bili_watch_ups(enabled, id);
     CREATE INDEX IF NOT EXISTS idx_gallery_star_kind_status ON gallery_items(star_slug, kind, status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_memes_star_status ON memes(star_slug, status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_wall_star_status ON wall_notes(star_slug, status, pinned DESC, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_daily_songs_star ON daily_songs(star_slug, active DESC, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_admin_sessions_exp ON admin_sessions(expires_at);
     CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_banned_ips_exp ON banned_ips(expires_at);
@@ -454,6 +781,12 @@ export async function initPgSchema(db, opts = {}) {
     CREATE INDEX IF NOT EXISTS idx_member_sessions_mid ON member_sessions(member_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_member_huya_codes_active ON member_huya_codes(purpose, code) WHERE used_at = 0;
     CREATE INDEX IF NOT EXISTS idx_member_huya_codes_member ON member_huya_codes(member_id, purpose, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_member_wallets_rank ON member_wallets(balance DESC, total_earned DESC, updated_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_member_wallet_tx_mid_id ON member_wallet_transactions(member_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_wall_star_member ON wall_notes(star_slug, member_id, created_at DESC) WHERE member_id > 0;
+    CREATE INDEX IF NOT EXISTS idx_clips_star_member ON clips(star_slug, member_id, created_at DESC) WHERE member_id > 0;
+    CREATE INDEX IF NOT EXISTS idx_gallery_star_member ON gallery_items(star_slug, member_id, created_at DESC) WHERE member_id > 0;
+    CREATE INDEX IF NOT EXISTS idx_memes_star_member ON memes(star_slug, member_id, created_at DESC) WHERE member_id > 0;
   `);
 
   if (!skipHeavyIndexes) {

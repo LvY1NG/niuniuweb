@@ -49,9 +49,9 @@ async function serveWanjac(q,r){
  if(!['GET','HEAD'].includes(q.method))return json(405,{});
  if(p===star){await Promise.race([refresh(),new Promise(resolve=>setTimeout(resolve,900))]);return json(200,data())}
  const f=['/','/star/liaoliao','/star/liaoliao/'].includes(p)?'/stars/liaoliao/index.html':p;
- if(f==='/assets/member-ui.js'){
-   r.writeHead(200,{'Content-Type':mime['.js']});
-   return r.end(fs.readFileSync(path.resolve(base,'../../public/assets/member-ui.js')));
+ if(['/assets/member-ui.js','/assets/star-modules.js','/assets/star-modules.css'].includes(f)){
+   r.writeHead(200,{'Content-Type':mime[path.extname(f)]});
+   return r.end(fs.readFileSync(path.resolve(base,'../../public'+f)));
  }
  if(f==='/stars/liaoliao/index.html'){
    const html=fs.readFileSync(path.resolve(base,'../../stars/liaoliao/index.html'),'utf8');
@@ -60,6 +60,14 @@ async function serveWanjac(q,r){
    return r.end(previewMemberHtml(renderPreview(html)));
  }
  if(!f.startsWith('/stars/liaoliao/'))return json(404,{});
+ // 快照专用的切片封面、表情和头像放在 dev 下，正式分站目录跟随主站。
+ if(/^\/stars\/liaoliao\/(?:media\/[\w-]+\.jpg|assets\/player-card-480\.webp)$/.test(f)){
+   const image=path.join(base,'snapshot',path.basename(f));
+   if(fs.existsSync(image)){
+     r.writeHead(200,{'Content-Type':mime[path.extname(image)]});
+     return r.end(fs.readFileSync(image));
+   }
+ }
  const site=path.resolve(base,'../../stars/liaoliao');
  let name=path.resolve(site,f.slice('/stars/liaoliao/'.length)),ext=path.extname(name);if(!mime[ext]||!name.startsWith(site+path.sep)||!fs.existsSync(name)||!fs.statSync(name).isFile())return json(404,{});
 

@@ -1,4 +1,4 @@
-// Theme scores follow the photo. Vocal tracks only start on request.
+// 主题环境音由浏览器实时合成。
 (() => {
   const button = document.querySelector('#ambience');
   const root = document.documentElement;
@@ -10,13 +10,6 @@
     night: {name:'窗边细雨', low:480, high:6500, period:4, gain:.075}
   };
   let context, noise, current, enabled = false;
-  function label() {
-    const title = (enabled ? '关闭' : '开启') + '环境音 · ' + scenes[root.dataset.theme].name;
-    if (typeof syncMusic === 'function') {syncMusic();return}
-    button.title = title;
-    button.setAttribute('aria-label', title);
-    button.setAttribute('aria-pressed', enabled);
-  }
 
   // Eight-bar instrumental miniatures. Schedule by audio clock, not frame rate.
   const scores={
@@ -113,7 +106,7 @@
   function refresh() {
     current?.();
     current = enabled ? createScene(root.dataset.theme) : null;
-    label();
+    syncMusic();
   }
   function initScene(){
     if(context)return;
@@ -143,38 +136,32 @@
   }
   for(const event of ['pointerdown','touchend','keydown','click'])document.addEventListener(event,unlock,true);
   new MutationObserver(refresh).observe(root, {attributes:true,attributeFilter:['data-theme']});
-  const songs=window.songs94, audio=new Audio(), menu=document.createElement('section');
-  let selected=0, mix=false, bag=[], backing='', master, volume=.55, resume=false;
-  try{volume=Number(localStorage.getItem('ll-volume')??.55)}catch{}
-  audio.volume=volume;
-  audio.preload='none';
+  const menu=document.createElement('section');
+  let master, volume=.55, resumeScene=false;
+  try{
+    const saved=Number(localStorage.getItem('ll-volume')??.55);
+    if(saved>=0&&saved<=1)volume=saved;
+  }catch{}
   const paths={
-    close:'M6 6l12 12M18 6L6 18',play:'M7 4v16l13-8Z',pause:'M7 5h3v14H7zM14 5h3v14h-3z',
-    prev:'M5 5v14M19 5L8 12l11 7Z',next:'M19 5v14M5 5l11 7-11 7Z',
-    shuffle:'M3 6h2c6 0 8 12 13 12h3m-3-3 3 3-3 3M3 18h2q2 0 5-4M14 9q2-3 4-3h3m-3-3 3 3-3 3',
-    loop:'M3 11V8q0-3 3-3h14l-3-3m3 3-3 3m4 5v3q0 3-3 3H4l3 3m-3-3 3-3m4-5 1.5-1v5',
+    close:'M6 6l12 12M18 6L6 18',
     sound:'M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 6q6 6 0 12',
     rain:'M7 14a4 4 0 0 1 0-8 5 5 0 0 1 10 1 3.5 3.5 0 0 1 0 7M10 13l-2 5m6-5-3 8m6-5-1 3',
     wind:'M3 8h11a3 3 0 1 0-3-3M2 12h17a2 2 0 1 0-2-2M4 16h9a3 3 0 1 1-3 3'
   };
-  const icon=k=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="${['play','pause','prev','next'].includes(k)?'currentColor':'none'}" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[k]}"/></svg>`;
+  const icon=k=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[k]}"/></svg>`;
   const ctrl=(k,name)=>`<button data-key="${k}" aria-label="${name}" title="${name}">${icon(k)}</button>`;
-  const time=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
-  menu.id='radio94';menu.hidden=true;menu.setAttribute('aria-label','听了了');
-  menu.innerHTML=`<div class="rHead"><b>听了了</b><i></i>✦ ${ctrl('close','关闭')}</div>
-  <div class="rScore"><img alt=""><div><small>浮 光</small><b></b><div class="rBars">${Array.from({length:32},(_,i)=>`<i style="height:${6+Math.round(16*Math.sin(i*.23)**2)}px;animation-delay:-${i*.09}s"></i>`).join("")}</div></div></div>
-  <div class="rMain"><div class="rArt"><i></i><img alt=""></div><div class="rMeta"><strong></strong><div class="rKeys">${ctrl('prev','上一首')}${ctrl('play','播放')}${ctrl('next','下一首')}</div></div></div>
-  <div class="rSeek"><time></time><div class="rWave"><div></div><input type="range" min="0" step=".1" value="0" aria-label="播放进度"></div><time></time></div>
-  <div class="rTools">${ctrl('shuffle','随机播放')}${ctrl('loop','单曲循环')}<span>${icon('sound')}<input type="range" min="0" max="100" value="${Math.round(volume*100)}" aria-label="音量"></span></div>
-  <div class="rList">${songs.map((s,i)=>`<button data-index="${i}"><span>0${i+1}</span><i><em></em><em></em><em></em></i>${s.title}<time>${time(s.duration)}</time></button>`).join('')}</div>
+  menu.id='radio94';menu.hidden=true;menu.setAttribute('aria-label','环境音');
+  menu.innerHTML=`<div class="rHead"><b>环境音</b><i></i>✦ ${ctrl('close','关闭')}</div>
+  <div class="rScore"><img loading="lazy" decoding="async" alt=""><div><small>浮 光</small><b></b><div class="rBars">${Array.from({length:32},(_,i)=>`<i style="height:${6+Math.round(16*Math.sin(i*.23)**2)}px;animation-delay:-${i*.09}s"></i>`).join("")}</div></div></div>
+  <div class="rTools">${icon('sound')}<label for="sceneVolume">音量</label><input id="sceneVolume" type="range" min="0" max="100" value="${Math.round(volume*100)}"></div>
   <button class="rScene" data-key="scene"></button>`;
   document.body.append(menu);
-  const $=s=>menu.querySelector(s), key=k=>$('[data-key="'+k+'"]'), seek=$('.rSeek input'),vol=$('.rTools input'),rows=[...menu.querySelectorAll('.rList button')];
-  button.insertAdjacentHTML('beforeend','<label>听了了</label>');
-  button.setAttribute('aria-controls',menu.id);button.setAttribute('aria-label','听了了');
+  const $=s=>menu.querySelector(s), scene=$('.rScene'), vol=$('#sceneVolume');
+  button.insertAdjacentHTML('beforeend','<label>环境音</label>');
+  button.setAttribute('aria-controls',menu.id);button.setAttribute('aria-label','环境音');
   function show(open){
     menu.hidden=!open;button.setAttribute('aria-expanded',open);
-    if(open){position();if(!enabled)rows[selected].scrollIntoView({block:'nearest'})}
+    if(open)position();
   }
   function position(){
     const rect=button.getBoundingClientRect();
@@ -187,90 +174,38 @@
   document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target)&&!button.contains(e.target))show(false)});
   document.addEventListener('keydown',e=>{if(!menu.hidden&&e.key==='Escape'){show(false);button.focus()}});
   window.addEventListener('hashchange',()=>show(false));
-  function progress(){
-    const t=audio.currentTime||0;
-    seek.value=t;$('.rSeek time').textContent=time(t);
-    $('.rWave div').childNodes.forEach((el,i)=>el.classList.toggle('done',i<84*t/seek.max));
-    seek.setAttribute('aria-valuetext',time(t));
-  }
-  function renderSong(){
-    const s=songs[selected];
-    $('.rArt img').src='/stars/liaoliao/media/folio/'+s.cover+'-s.webp';
-    $('strong').textContent=s.title;
-    $('.rWave div').innerHTML=s.wave.map(h=>'<i style="height:'+h+'px"></i>').join('');
-    seek.max=s.duration;$('.rSeek time:last-child').textContent=time(s.duration);
-    rows.forEach((b,i)=>b.setAttribute('aria-current',i===selected));
-    const list=$('.rList'),row=rows[selected];
-    if(!menu.hidden)list.scrollTop+=row.getBoundingClientRect().top-list.getBoundingClientRect().top-list.clientHeight/2+row.clientHeight/2;
-    progress();
-  }
   function syncMusic(){
-    const on=!audio.paused;
-    menu.classList.toggle('singing',on);menu.classList.toggle('scoring',enabled);
-    button.setAttribute('aria-pressed',enabled||on);
-    key('play').innerHTML=icon(on?'pause':'play');
-    key('play').setAttribute('aria-label',key('play').title=on?'暂停':'播放');
-    key('shuffle').setAttribute('aria-pressed',mix&&!enabled);
-    key('loop').setAttribute('aria-pressed',!mix&&!enabled);
-    key('scene').setAttribute('aria-pressed',enabled);
     const theme=root.dataset.theme;
-    if(enabled){
-      $('.rScore img').src='/stars/liaoliao/assets/'+({night:'photo-night-1',sea:'photo-noon-1',sunset:'hero-night'}[theme]||'photo-night-1')+'-640.webp';
-      $('.rScore b').textContent=scenes[theme].name;
-    }
-    key('scene').innerHTML=icon(theme==='night'?'rain':'wind')+(enabled?'氛围音乐':scenes[theme].name+'<small>氛围音乐</small>')+'<i></i>';
-    audio.loop=!mix;
+    button.setAttribute('aria-pressed',enabled);
+    scene.setAttribute('aria-pressed',enabled);
+    menu.classList.toggle('scoring',enabled);
+    $('.rScore img').src=dayCycle.portraitSrc(dayCycle.currentPortrait()).replace(/\.webp$/, '-640.webp');
+    $('.rScore b').textContent=scenes[theme].name;
+    scene.innerHTML=icon(theme==='night'?'rain':'wind')+'氛围音乐<i></i>';
   }
-  function source(){
-    const path='/stars/liaoliao/media/'+songs[selected].id+'.mp3';
-    if(audio.getAttribute('src')!==path)audio.src=path;
-  }
-  function play(i){
-    if(enabled){enabled=false;refresh()}
-    selected=i;source();renderSong();syncMusic();
-    audio.play().catch(e=>{if(e.name!=='AbortError'&&selected===i)$('strong').textContent='暂时无法播放'});
-  }
-  function next(){
-    if(!mix)return (selected+1)%songs.length;
-    if(!bag.length)bag=songs.map((_,i)=>i).filter(i=>i!==selected);
-    return bag.splice(Math.floor(Math.random()*bag.length),1)[0];
-  }
-  audio.onplay=audio.onpause=syncMusic;
-  audio.onended=()=>{if(mix)play(next())};
-  audio.ontimeupdate=progress;
-  seek.oninput=()=>{const t=+seek.value;source();audio.currentTime=t;progress()};
   vol.oninput=()=>{
-    audio.volume=volume=vol.value/100;
+    volume=vol.value/100;
     if(master)master.gain.value=volume;
     vol.style.setProperty('--vol',vol.value+'%');
     try{localStorage.setItem('ll-volume',volume)}catch{}
   };
-  menu.onclick=e=>{
-    const b=e.target.closest('button');if(!b||button.disabled)return;
-    const k=b.dataset.key;
-    if(k==='close'){show(false);button.focus();return}
-    backing='';resume=false;document.dispatchEvent(new Event('closevoice87'));
-    if(k==='scene'){audio.pause();toggleScene();return}
-    if(k==='play'){if(audio.paused)play(selected);else audio.pause()}
-    else if(k==='next')play(next());
-    else if(k==='prev'){bag=[];play((selected+songs.length-1)%songs.length)}
-    else if(k==='shuffle'){mix=true;bag=[];if(audio.paused)play(next())}
-    else if(k==='loop'){mix=false;if(audio.paused)play(selected)}
-    else {mix=false;bag=[];play(+b.dataset.index)}
-    syncMusic();
+  $('[data-key="close"]').onclick=()=>{show(false);button.focus()};
+  scene.onclick=()=>{
+    resumeScene=false;
+    document.dispatchEvent(new Event('closevoice87'));
+    toggleScene();
   };
   document.addEventListener('voice87',e=>{
-    if(e.detail){
-      if(!audio.paused){backing='music';audio.pause()}
-      else if(enabled){backing='scene';enabled=false;refresh()}
-    }else{
-      const was=backing;backing='';
-      if(was==='music')play(selected);
-      if(was==='scene'){enabled=true;refresh()}
+    if(e.detail&&enabled){
+      resumeScene=true;
+      enabled=false;
+      refresh();
+    }else if(!e.detail&&resumeScene){
+      resumeScene=false;
+      startScene();
     }
   });
-  document.addEventListener('play',e=>{if(e.target.tagName==='VIDEO'&&!e.target.closest('.cinema88')&&!e.target.muted&&!audio.paused){resume=true;audio.pause()}},true);
-  document.addEventListener('pause',e=>{if(e.target.tagName==='VIDEO'&&resume&&!e.target.muted){resume=false;play(selected)}},true);
-  vol.style.setProperty('--vol',vol.value+'%');renderSong();syncMusic();
+  vol.style.setProperty('--vol',vol.value+'%');
+  syncMusic();
   if(auto)startScene();
 })();

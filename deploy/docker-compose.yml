@@ -14,13 +14,15 @@ services:
       - -c
       - shared_buffers=256MB
       - -c
-      - effective_cache_size=768MB
+      - effective_cache_size=1280MB
       - -c
-      - work_mem=8MB
+      - work_mem=6MB
       - -c
       - maintenance_work_mem=64MB
       - -c
       - max_connections=60
+      - -c
+      - max_parallel_workers_per_gather=0
       - -c
       - synchronous_commit=off
       - -c
@@ -35,7 +37,7 @@ services:
     volumes:
       - ${PG_DATA_DIR:-/opt/niuniu/pgdata}:/var/lib/postgresql/data
     restart: unless-stopped
-    mem_limit: 768m
+    mem_limit: 1536m
     logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U niuniu -d niuniu"]
@@ -58,9 +60,17 @@ services:
       HOST: 0.0.0.0
       PORT: 3210
       DATA_DIR: /data
+      NNCM_EXAM_BETA_PASSWORD: ${NNCM_EXAM_BETA_PASSWORD:-}
+      NNCM_GRAD_EXAM_BETA_PASSWORD: ${NNCM_GRAD_EXAM_BETA_PASSWORD:-}
+      NNCM_BILI_COOKIE: ${NNCM_BILI_COOKIE:-}
+      NNCM_EXAM_BANK_PATH: /data/exam-private/exam-bank.json
+      NNCM_GRAD_EXAM_BANK_PATH: /data/exam-private/graduate-bank.json
       NIUNIU_DB: /data/niuniu.db
       DATABASE_URL: postgres://niuniu:${PG_PASSWORD}@postgres:5432/niuniu
       PG_POOL_MAX: 20
+      NNCM_ANALYSIS_CONCURRENCY: ${NNCM_ANALYSIS_CONCURRENCY:-2}
+      NNCM_ANALYSIS_CAPACITY: ${NNCM_ANALYSIS_CAPACITY:-8}
+      NNCM_ANALYSIS_QUEUE_MS: ${NNCM_ANALYSIS_QUEUE_MS:-5000}
       KEEP_CHAT_DAYS: ${KEEP_CHAT_DAYS:-30}
     volumes:
       - ${DATA_DIR}:/data
@@ -114,13 +124,14 @@ services:
       - "443:443/udp"
     environment:
       DOMAIN: ${DOMAIN}
+      GOMEMLIMIT: 400MiB
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ${CADDY_DATA_DIR}:/data
       - ${CADDY_CONFIG_DIR}:/config
-      - ../public/assets:/srv/assets:ro
-      - ../stars:/srv/stars:ro
+      - ${NNCM_STATIC_ROOT:-..}/public/assets:/srv/assets:ro
+      - ${NNCM_STATIC_ROOT:-..}/stars:/srv/stars:ro
       - ${DATA_DIR}/uploads:/srv/uploads:ro
     restart: unless-stopped
-    mem_limit: 128m
+    mem_limit: 512m
     logging: *default-logging

@@ -6,15 +6,17 @@
   "main": "server.mjs",
   "scripts": {
     "preview": "node dev-preview.mjs",
-    "preview:liaoliao": "node dev-preview.mjs --liaoliao",
+    "preview:liaoliao": "node dev/preview-local.mjs --liaoliao",
     "collector": "node collector.mjs",
     "server": "node server.mjs",
     "start:api": "node server.mjs",
-    "start:collector": "node collector.mjs"
+    "start:collector": "node collector.mjs",
+    "test": "node --test"
   },
   "dependencies": {
     "huya-danma-listener": "0.1.6",
     "pg": "^8.23.1",
+    "sharp": "^0.35.6",
     "to-arraybuffer": "1.0.1",
     "ws": "8.23.3"
   },

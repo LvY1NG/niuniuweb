@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomInt } from 'node:crypto';
 import { buildCookie, hashPassword, normalizeMemberUsername, parseCookies, readJsonBody,
-  validateMemberPassword, verifyPassword, verifySameOriginPost } from '../cosmos.mjs';
+  validateMemberPassword, verifyPassword, verifySameOriginPost } from './preview-auth.mjs';
 import { createGuideHandler, starterGuides } from '../liaoliao-guides.mjs';
 
 function send(res, status, data, headers) {
@@ -64,9 +64,10 @@ export function guidePreview(dir, port) {
   const token = () => randomBytes(32).toString('hex');
   const session = req => sessions.get(parseCookies(req)[cookie]);
   const guides = createGuideHandler(store, {
+    readJsonBody, verifySameOriginPost,
     getMemberFromReq: req => session(req)?.member,
     getAdminFromReq: req => session(req)?.admin,
-  }, true);
+  });
 
   return async (req, res, pathname) => {
     if (!['127.0.0.1:' + port, 'localhost:' + port].includes(req.headers.host) ||
