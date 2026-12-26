@@ -17,6 +17,7 @@ const MODIFIED_FILES = [
   'public/assets/nn-core.js',
   'public/assets/member-ui.js',
   'public/assets/cosmos.js',
+  'public/assets/home-pro.js',
   'server.mjs',
   'stars/huashengmi/profile.js',
   'stars/qiaoqiao/companion.js',
@@ -724,6 +725,34 @@ test('qiaoqiao/app.js 15s visibilitychange cooldown and liyuxuan/weather.js hidd
   assert.equal(consentFetches, 3, 'nn-member-change must refresh immediately');
 });
 
+test('home preloads only the active sky and defaults to daytime even on dark devices', () => {
+  const script = readRepo('public/cosmos.html').match(/<script>([\s\S]*?)<\/script>/)[1];
+  for (const [mode, systemDark, night] of [
+    [null, true, false], ['light', true, false], ['dark', false, true],
+    ['system', false, false], ['system', true, true],
+  ]) {
+    const classes = new Set();
+    const preloads = [];
+    vm.runInNewContext(script, {
+      localStorage: { getItem: () => mode },
+      matchMedia: () => ({ matches: systemDark }),
+      document: {
+        documentElement: { dataset: {}, classList: {
+          toggle: (name, on) => on && classes.add(name),
+          contains: name => classes.has(name),
+        } },
+        createElement: () => ({}),
+        head: { appendChild: link => preloads.push(link.href) },
+      },
+      location: { hash: '' }, window: {}, fetch: () => {},
+    });
+    assert.equal(classes.has('night'), night);
+    assert.equal(preloads.length, 1);
+    assert.match(preloads[0], night ? /deep-space-/ : /cloud-sky-/);
+    assert.ok(fs.existsSync(path.join(ROOT, 'public', preloads[0])));
+  }
+});
+
 test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisit, skips unchanged DOM writes on 30s tick, and shows retry banner on initial error', async () => {
   const html = readRepo('public/cosmos.html');
   assert.match(html, /<script defer src="\/assets\/nn-core\.js\?v=__V_NN_CORE_JS__"><\/script>/);
@@ -735,8 +764,9 @@ test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisi
   // (B) 30s background tick with identical payload -> 0 extra DOM writes on buildersList, claimRoster, wallFeed, cinemaStage, worldsShowcase
   const ids = [
     'cosmosStage', 'cosmosBgWrap', 'cosmosCanvas', 'orreryWrap', 'orreryNodes', 'starPopover', 'mobCosmos',
+    'feedToggle', 'feedHistory', 'feedList', 'homeHighlights', 'highlightToggle', 'stagePulseDock', 'pulseDockTrack', 'feedLabel',
     'motionToggle', 'motionIcon', 'motionLabel', 'worldsShowcase', 'ringStage', 'ringRot', 'ringReadout', 'ringCaption',
-    'buildersList', 'buildersCountHint', 'claimProgressBadge', 'claimBarFill', 'claimRoster', 'wallFeed', 'wallCountHint',
+    'builderSky', 'builderExpand', 'buildersList', 'buildersCountHint', 'claimProgressBadge', 'claimBarFill', 'claimRoster', 'wallFeed', 'wallCountHint',
     'cinemaStage', 'biliFilterRow', 'cinemaNowBadge', 'cinemaGalStrip', 'stageLiveSummary', 'mainStart', 'wqfStar', 'wqfNick',
     'wqfContent', 'wqfFeedback', 'quickWallForm',
   ];
@@ -753,6 +783,7 @@ test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisi
   let reportVisitCalls = 0;
   let showNetErrorCalls = 0;
   let savedRetryFn = null;
+  let highlightCalls = 0;
   let homePayloadCalls = 0;
   let pollFn = null;
 
@@ -762,8 +793,9 @@ test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisi
       { slug: 'qiaoqiao', room_id: '20001', name: '乔乔乔大王', is_core: false, category: 'CS2', huya_url: 'https://huya.com/20001', avatar_proxy: '/api/avatar?u=2', accent_color: '#E85D5A', live: { live_status: 'ON', live_seconds: 600, chats: 20, share_pct: 50 }, counts: { clips: 1, gallery: 1, notes: 1 }, builders: [{ name: 'builderA' }] },
     ],
     highlights: {
-      clips_total: 1,
-      clips: [{ id: 1, star_slug: 'qiaoqiao', title: '名场面', url: 'https://www.bilibili.com/video/BV1', platform: 'bilibili', author_nick: 'UP', play_count: 100 }],
+      clips_total: 2,
+      clips: [{ id: 2, star_slug: 'qiaoqiao', title: '选片 <test>', url: 'https://www.bilibili.com/video/BV2' },
+        { id: 1, star_slug: 'qiaoqiao', title: '名场面', url: 'https://www.bilibili.com/video/BV1', platform: 'bilibili', author_nick: 'UP', play_count: 100 }],
       gallery: [{ id: 10, star_slug: 'qiaoqiao', title: '写真', image_url: '/uploads/a.webp', thumb_url: '/uploads/a-t.webp' }],
       notes: [{ id: 100, star_slug: 'qiaoqiao', nick: '水友', content: '加油', likes: 3, created_at: 1700000000000 }],
     },
@@ -816,7 +848,14 @@ test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisi
         return b;
       },
     },
-    fetch: async () => {
+    AbortController,
+    fetch: async (url) => {
+      if (url.startsWith('/api/highlights?')) {
+        highlightCalls++;
+        return { ok: true, json: async () => ({ items: [
+          { ts: Date.now(), nick: '<img onerror="bad">', count: 321 },
+        ] }) };
+      }
       homePayloadCalls++;
       if (homePayloadCalls === 1) throw new Error('offline');
       return { ok: true, status: 200, json: async () => samplePayload };
@@ -837,7 +876,20 @@ test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisi
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(win.__COSMOS_HOME_STATE, 'loaded');
 
-  const watchedIds = ['buildersList', 'claimRoster', 'wallFeed', 'cinemaStage', 'cinemaGalStrip', 'worldsShowcase'];
+  const expand = elMap.get('builderExpand');
+  assert.match(elMap.get('builderSky').innerHTML, /@builderA/);
+  assert.equal(expand.getAttribute('aria-expanded'), 'false');
+  expand.onclick();
+  assert.equal(expand.getAttribute('aria-expanded'), 'true');
+  const cinema = elMap.get('cinemaStage');
+  assert.match(cinema.innerHTML, /选片 &lt;test&gt;/);
+  const screen = makeDomNode('div');
+  screen.classList.add('screen');
+  cinema.appendChild(screen);
+  cinema.onclick({ target: { closest: () => ({ dataset: { pick: '1' } }) } });
+  assert.match(screen.innerHTML, /video\/BV1/);
+
+  const watchedIds = ['feedList', 'builderSky', 'buildersList', 'claimRoster', 'wallFeed', 'cinemaStage', 'cinemaGalStrip', 'worldsShowcase'];
   const writesBeforeTick = Object.fromEntries(watchedIds.map((id) => [id, elMap.get(id)._innerHtmlWrites]));
   for (const id of watchedIds) {
     assert.ok(writesBeforeTick[id] >= 1, `${id} should have rendered initially`);
@@ -854,6 +906,29 @@ test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisi
       `unchanged 30s tick must skip innerHTML rewrite for #${id}`,
     );
   }
+  assert.equal(expand.getAttribute('aria-expanded'), 'true');
+  assert.match(screen.innerHTML, /video\/BV1/);
+  assert.equal(highlightCalls, 0, 'no analysis request on initial load or polling');
+  elMap.get('homeHighlights').hidden = true;
+  const toggle = elMap.get('highlightToggle');
+  await toggle.onclick();
+  assert.equal(highlightCalls, 1);
+  assert.match(elMap.get('homeHighlights').innerHTML, /321/);
+  assert.doesNotMatch(elMap.get('homeHighlights').innerHTML, /<img/);
+  await toggle.onclick();
+  await toggle.onclick();
+  assert.equal(highlightCalls, 1, 'rapid reopening reuses the result');
+
+  const gift = { ts: Date.now() - 120000, star_slug:'qiaoqiao', room_id:20001, item_name:'test', count:2 };
+  samplePayload.pulse.gifts = [gift, gift];
+  pollFn();
+  await new Promise(setImmediate);
+  assert.equal(elMap.get('feedLabel').textContent, '最近动态');
+  assert.equal(elMap.get('feedList').innerHTML.match(/<time>/g)?.length, 1);
+  gift.ts = Date.now();
+  pollFn();
+  await new Promise(setImmediate);
+  assert.equal(elMap.get('feedLabel').textContent, '此刻现场');
 });
 
 test('xiaoshuang/app.js renders visible offline error + working retry button instead of empty catch', async () => {

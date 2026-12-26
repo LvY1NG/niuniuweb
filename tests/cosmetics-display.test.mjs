@@ -47,7 +47,7 @@ test('pulse decoration reuses privacy snapshot and both chat/gift authors; globa
  const src=read('server.mjs');const pulse=src.slice(src.indexOf('getLivePulse: async'),src.indexOf('getUserChatCountInRoom: async'));
  assert.match(pulse,/visibleCosmetics\(u,\{memberPrivacyMap:privacyMap,hiddenUids\}\)/);
  assert.match(pulse,/\.\.\.pulseDecoration\(uid\)/);assert.match(pulse,/\.\.\.pulseDecoration\(r.uid\)/);
- const ui=read('public/assets/cosmos.js');assert.match(ui,/pulseAuthor\(d\)/);assert.match(ui,/pulseAuthor\(ch\)/);
+ const ui=read('public/assets/cosmos.js');assert.match(ui,/pulseAuthor\(d\)/);assert.match(ui,/pulseAuthor\(ch,\s*true\)/);
  const app=read('public/assets/app.js');
  const chat=app.slice(app.indexOf('  function renderChatModal('),app.indexOf('  function trapModalTab('));
  const replay=app.slice(app.indexOf('  function renderReplayModal('),app.indexOf('  function attLevelCls('));
