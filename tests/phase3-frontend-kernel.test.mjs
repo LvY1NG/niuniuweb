@@ -69,6 +69,7 @@ function makeDomNode(tag = 'div', id = '') {
     set innerHTML(v) {
       innerHtmlWrites++;
       _innerHTML = String(v);
+      if (_innerHTML === '') this.children.length = 0;
     },
     get _innerHtmlWrites() { return innerHtmlWrites; },
     setAttribute(k, v) { attrs[k] = String(v); },
@@ -105,17 +106,31 @@ function makeDomNode(tag = 'div', id = '') {
       if (this.parentNode) this.parentNode.removeChild(this);
     },
     querySelector(sel) {
-      const wantClass = sel.startsWith('.') ? sel.slice(1) : null;
-      const wantId = sel.startsWith('#') ? sel.slice(1) : null;
-      for (const c of this.children) {
-        if (wantClass && c.classList.contains(wantClass)) return c;
-        if (wantId && c.id === wantId) return c;
-        const found = c.querySelector(sel);
-        if (found) return found;
-      }
-      return null;
+      return this.querySelectorAll(sel)[0] || null;
     },
-    querySelectorAll() { return []; },
+    querySelectorAll(sel) {
+      const parts = String(sel).trim().split(/\s+/);
+      const matchesOne = (el, part) => {
+        if (part.startsWith('.')) return el.classList.contains(part.slice(1));
+        if (part.startsWith('#')) return el.id === part.slice(1);
+        return el.tagName === part.toUpperCase();
+      };
+      const collect = (root, part) => {
+        const out = [];
+        for (const c of root.children) {
+          if (matchesOne(c, part)) out.push(c);
+          out.push(...collect(c, part));
+        }
+        return out;
+      };
+      let roots = [this];
+      for (const part of parts) {
+        const next = [];
+        for (const r of roots) next.push(...collect(r, part));
+        roots = next;
+      }
+      return roots;
+    },
     closest() { return null; },
     getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 40 }; },
     contains(el) {
@@ -725,8 +740,11 @@ test('qiaoqiao/app.js 15s visibilitychange cooldown and liyuxuan/weather.js hidd
   assert.equal(consentFetches, 3, 'nn-member-change must refresh immediately');
 });
 
-test('home preloads only the active sky and defaults to daytime even on dark devices', () => {
-  const script = readRepo('public/cosmos.html').match(/<script>([\s\S]*?)<\/script>/)[1];
+test('home preloads only the active sky, omits removed planet atlas preload, and defaults to daytime even on dark devices', () => {
+  const html = readRepo('public/cosmos.html');
+  assert.doesNotMatch(html, /planets-ae675508\.webp/);
+  assert.equal(fs.existsSync(path.join(ROOT, 'public/assets/planets-ae675508.webp')), false);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   for (const [mode, systemDark, night] of [
     [null, true, false], ['light', true, false], ['dark', false, true],
     ['system', false, false], ['system', true, true],
@@ -753,7 +771,7 @@ test('home preloads only the active sky and defaults to daytime even on dark dev
   }
 });
 
-test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisit, skips unchanged DOM writes on 30s tick, and shows retry banner on initial error', async () => {
+test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisit, skips unchanged DOM writes on 30s tick, and shows retry banner on initial error', async (t) => {
   const html = readRepo('public/cosmos.html');
   assert.match(html, /<script defer src="\/assets\/nn-core\.js\?v=__V_NN_CORE_JS__"><\/script>/);
   const serverSrc = readRepo('server.mjs');
@@ -763,7 +781,7 @@ test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisi
   // (A) initial failure -> shows NNCore.showNetError retry banner, retry succeeds
   // (B) 30s background tick with identical payload -> 0 extra DOM writes on buildersList, claimRoster, wallFeed, cinemaStage, worldsShowcase
   const ids = [
-    'cosmosStage', 'cosmosBgWrap', 'cosmosCanvas', 'orreryWrap', 'orreryNodes', 'starPopover', 'mobCosmos',
+    'cosmosStage', 'cosmosBgWrap', 'cosmosCanvas', 'orreryWrap', 'orreryNodes', 'starPopover', 'mobCosmos', 'liveBubbleLayer',
     'feedToggle', 'feedHistory', 'feedList', 'homeHighlights', 'highlightToggle', 'stagePulseDock', 'pulseDockTrack', 'feedLabel',
     'motionToggle', 'motionIcon', 'motionLabel', 'worldsShowcase', 'ringStage', 'ringRot', 'ringReadout', 'ringCaption',
     'builderSky', 'builderExpand', 'buildersList', 'buildersCountHint', 'claimProgressBadge', 'claimBarFill', 'claimRoster', 'wallFeed', 'wallCountHint',
@@ -786,6 +804,8 @@ test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisi
   let highlightCalls = 0;
   let homePayloadCalls = 0;
   let pollFn = null;
+  const windowEvents = makeDomNode();
+  let frame, bubbleTick;
 
   const samplePayload = {
     stars: [
@@ -826,13 +846,14 @@ test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisi
     matchMedia: () => ({ matches: true, addEventListener() {} }),
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     dispatchEvent() {},
-    addEventListener() {},
-    requestAnimationFrame: () => 1,
+    addEventListener: windowEvents.addEventListener,
+    requestAnimationFrame(fn) { frame = fn; return 1; },
     cancelAnimationFrame() {},
     setTimeout: () => 1,
     clearTimeout() {},
     setInterval(fn, ms) {
       if (ms === 30000) pollFn = fn;
+      if (ms === 1350) bubbleTick = fn;
       return 1;
     },
     clearInterval() {},
@@ -929,6 +950,94 @@ test('cosmos.html + server.mjs wire __V_NN_CORE_JS__; cosmos.js calls reportVisi
   pollFn();
   await new Promise(setImmediate);
   assert.equal(elMap.get('feedLabel').textContent, '此刻现场');
+
+  let now = 1000;
+  await t.test('avatar-as-planet nodes omit legacy surface/tag and toggle live state cleanly on 30s tick', async () => {
+    const nodes = elMap.get('orreryNodes').children;
+    assert.equal(nodes.length, 2);
+    for (const node of nodes) {
+      assert.equal(node.querySelector('.planet-surface'), null);
+      assert.equal(node.querySelector('.star-live-tag'), null);
+      assert.ok(node.querySelector('.star-orb img'), 'each star orb must render an avatar img');
+      assert.equal(node.classList.contains('is-live'), true);
+      assert.equal(node.querySelectorAll('.star-live-ring').length, 1);
+    }
+    const qiaoNode = nodes[1];
+    assert.equal(qiaoNode.querySelector('.star-orb img').src, '/api/avatar?u=2');
+
+    // Simulate 30s poll where qiaoqiao goes offline
+    samplePayload.stars = samplePayload.stars.map((s) => (
+      s.slug === 'qiaoqiao' ? { ...s, live: { ...s.live, live_status: 'OFF' } } : s
+    ));
+    pollFn();
+    await new Promise(setImmediate);
+    assert.equal(qiaoNode.classList.contains('is-live'), false);
+    assert.equal(qiaoNode.querySelectorAll('.star-live-ring').length, 0);
+    assert.equal(qiaoNode.querySelector('.star-live-tag'), null);
+    assert.equal(nodes[0].classList.contains('is-live'), true);
+    assert.equal(nodes[0].querySelectorAll('.star-live-ring').length, 1);
+
+    // Simulate 30s poll where qiaoqiao comes back online
+    samplePayload.stars = samplePayload.stars.map((s) => (
+      s.slug === 'qiaoqiao' ? { ...s, live: { ...s.live, live_status: 'ON' } } : s
+    ));
+    pollFn();
+    await new Promise(setImmediate);
+    assert.equal(qiaoNode.classList.contains('is-live'), true);
+    assert.equal(qiaoNode.querySelectorAll('.star-live-ring').length, 1);
+    assert.equal(qiaoNode.querySelector('.star-live-tag'), null);
+    assert.equal(qiaoNode.querySelector('.planet-surface'), null);
+  });
+
+  await t.test('mobile planets orbit tilted tiers at distinct speeds and hold still during touch', () => {
+    win.innerWidth = 390;
+    Object.assign(elMap.get('orreryWrap'), { clientWidth: 370, clientHeight: 490 });
+    windowEvents.dispatch('resize');
+    const nodes = elMap.get('orreryNodes');
+    const positions = () => nodes.children.map(n => n.style.transform);
+    assert.equal(nodes.children.length, 2);
+    elMap.get('motionToggle').click(); // leave the initial reduced-motion state
+    frame(now);
+    const initial = positions();
+    nodes.dispatch('pointerdown', { isPrimary: true, pointerId: 1, target: { closest: () => nodes.children[0] } });
+    for (let i = 0; i < 10; i++) frame(now += 50);
+    assert.deepEqual(positions(), initial);
+    windowEvents.dispatch('pointercancel', { pointerId: 1 });
+    const xy = s => s.match(/-?[\d.]+(?=px)/g).map(Number);
+    const [cx0, cy0] = xy(initial[0]);
+    const [sx0, sy0] = xy(initial[1]);
+    // Core tier reaches the opposite quadrant after 15s (half of its 30s orbit).
+    for (let i = 0; i < 300; i++) frame(now += 50);
+    const [cx15, cy15] = xy(positions()[0]);
+    assert.ok((cx15 - 185) * (cx0 - 185) < 0 && (cy15 - 245) * (cy0 - 245) < 0);
+    // At 30s the core tier completes a full turn while tier 2 (40s) is still 3/4 through.
+    for (let i = 0; i < 300; i++) frame(now += 50);
+    const [cx30, cy30] = xy(positions()[0]);
+    assert.ok((cx30 - 185) * (cx0 - 185) > 0 && (cy30 - 245) * (cy0 - 245) > 0);
+    assert.notEqual(positions()[1], initial[1]);
+    // Full 120s cycle (1800 more 50ms ticks) brings both tiers back to their initial positions.
+    for (let i = 0; i < 1800; i++) frame(now += 50);
+    assert.deepEqual(positions(), initial);
+  });
+
+  await t.test('mobile chat moves with the source and stays within the two-bubble limit', async () => {
+    elMap.get('starPopover').hidden = elMap.get('feedHistory').hidden = true;
+    samplePayload.pulse.chats = samplePayload.stars.map(s => ({
+      room_id: s.room_id, star_name: s.name, content: '晚上好', ts: Date.now(),
+    }));
+    pollFn();
+    await new Promise(setImmediate);
+    bubbleTick();
+    const bubbles = elMap.get('liveBubbleLayer').children;
+    assert.equal(bubbles.length, 1);
+    frame(now += 50);
+    const start = bubbles[0].style.translate;
+    frame(now += 50);
+    assert.notEqual(bubbles[0].style.translate, start);
+    bubbleTick();
+    bubbleTick();
+    assert.equal(bubbles.length, 2);
+  });
 });
 
 test('xiaoshuang/app.js renders visible offline error + working retry button instead of empty catch', async () => {

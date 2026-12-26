@@ -196,6 +196,89 @@
   var ow = 1000, oh = 520;
   var orrerySvg = orreryWrap ? orreryWrap.querySelector('.orrery-svg') : null;
   function isMobView() { return window.innerWidth <= 860; }
+  // Project concentric circles into the same tilted plane as the SVG (1000 × 580).
+  var mobileRadii = [0.37, 0.67, 0.85, 1];
+  var orbitX = 0.405, orbitSlope = -0.225, orbitY = 0.365;
+  if (orrerySvg) {
+    var tracks = document.createElementNS(orrerySvg.namespaceURI, 'g');
+    tracks.setAttribute('class', 'mobile-tracks');
+    tracks.setAttribute('transform', 'matrix(' + [1000 * orbitX, 580 * orbitSlope, 0, 580 * orbitY, 500, 290].join(' ') + ')');
+    mobileRadii.forEach(function (radius, index) {
+      var track = document.createElementNS(orrerySvg.namespaceURI, 'circle');
+      track.setAttribute('r', radius);
+      track.setAttribute('class', 'orbit-track');
+      track.setAttribute('data-tier', index + 1);
+      track.setAttribute('vector-effect', 'non-scaling-stroke');
+      tracks.appendChild(track);
+    });
+    orrerySvg.appendChild(tracks);
+  }
+
+  function setMobilePath(item) {
+    // Two central stars, three satellites and five interleaved across the outer lanes.
+    var outer = !item.isCore && item.slot >= 3;
+    var index = outer ? item.slot - 3 : item.slot;
+    item.mobileTier = item.isCore ? 1 : outer ? 4 - index % 2 : 2;
+    item.phase = (item.isCore ? 1.2 : outer ? 0.75 : 1.5) +
+      index * Math.PI * 2 / (item.isCore ? 2 : outer ? 5 : 3);
+    item.speed = Math.PI * 2 / (item.isCore ? 30000 : outer ? 60000 : 40000);
+  }
+
+  function positionMobileNodes() {
+    var coreHx = Math.min(56, Math.max(47, ow * 0.156));
+    var satHx = Math.min(40, Math.max(36.5, ow * 0.114));
+    for (var i = 0; i < nodeEls.length; i++) {
+      var item = nodeEls[i];
+      var angle = item.phase + orbitOffset * item.speed;
+      var radius = mobileRadii[item.mobileTier - 1];
+      var x = Math.cos(angle) * radius, y = Math.sin(angle) * radius;
+      item.px = ow * (0.5 + orbitX * x);
+      item.py = oh * (0.5 + orbitSlope * x + orbitY * y);
+      item.hx = item.isCore ? coreHx : satHx;
+      item.top = item.isCore ? 51 : 39;
+      item.bot = item.isCore ? 47 : 38;
+      item.el.style.setProperty('--orbit-scale', (1 + y * 0.12).toFixed(2));
+      item.el.style.setProperty('--orbit-z', String(Math.round((item.isCore ? 12 : 4) + (y + 1) * 3)));
+    }
+    // Separate approaching labels using anisotropic rounded boxes before painting,
+    // including close passes where several planets line up at once.
+    for (var pass = 0; pass < 16; pass++) {
+      var moved = false;
+      for (var j = 0; j < nodeEls.length; j++) {
+        var a = nodeEls[j];
+        for (var k = j + 1; k < nodeEls.length; k++) {
+          var b = nodeEls[k], dx = b.px - a.px, dy = b.py - a.py;
+          var gx = a.hx + b.hx;
+          var gy = dy >= 0 ? (a.bot + b.top) : (b.bot + a.top);
+          if (Math.abs(dx) >= gx || Math.abs(dy) >= gy) continue;
+          var nx = dx / gx, ny = dy / gy;
+          var nx2 = nx * nx, ny2 = ny * ny;
+          var d = Math.pow(nx2 * nx2 * nx2 + ny2 * ny2 * ny2, 1 / 6);
+          if (d >= 0.999 || !d) continue;
+          var push = (1 / d - 1) / 2;
+          a.px -= dx * push; b.px += dx * push;
+          a.py -= dy * push; b.py += dy * push;
+          moved = true;
+        }
+        var padX = Math.min(a.hx, ow * 0.156);
+        a.px = Math.max(padX, Math.min(ow - padX, a.px));
+        a.py = Math.max(a.top, Math.min(oh - a.bot, a.py));
+      }
+      if (!moved) break;
+    }
+  }
+  var heldPointer = null;
+  if (orreryNodes) {
+    orreryNodes.addEventListener('pointerdown', function (ev) {
+      if (isMobView() && ev.isPrimary && ev.target.closest('.star-node')) heldPointer = ev.pointerId;
+    });
+    function releasePlanet(ev) {
+      if (ev.pointerId === heldPointer) heldPointer = null;
+    }
+    window.addEventListener('pointerup', releasePlanet, true);
+    window.addEventListener('pointercancel', releasePlanet, true);
+    window.addEventListener('blur', function () { heldPointer = null; });
+  }
   var titleRight = 0, titleBottom = 0;
   function measureOrrery() {
     if (!orreryWrap) return;
@@ -216,18 +299,15 @@
 
   function positionNodes(dt) {
     if (!nodeEls.length) return;
-    if (!motionPaused) orbitOffset += dt * (hoverSlowdown ? 0 : 1.0);
-    var corePhase = orbitOffset * 0.00024;
     var mob = isMobView();
+    if (!motionPaused && !hoverSlowdown && (!mob || heldPointer === null)) orbitOffset += dt;
+    if (mob) positionMobileNodes();
+    var corePhase = orbitOffset * 0.00024;
     for (var i = 0; i < nodeEls.length; i++) {
       var item = nodeEls[i], x, y;
       if (mob) {
-        // Reserve the middle row for the core pair.
-        var slot = item.slot;
-        var row = item.isCore ? 2 : Math.floor(slot / 2) + (slot >= 4 ? 1 : 0);
-        var spread = [0.17, 0.32, 0.19, 0.32, 0.17][row];
-        x = ow * (0.5 + (slot % 2 ? spread : -spread)) + 5 * Math.sin(corePhase + row);
-        y = oh * (0.105 + row * 0.197) + 4 * Math.cos(corePhase + slot);
+        x = item.px;
+        y = item.py;
       } else {
         if (!item.isCore) item.tier = ow < 1160 ? 3 : 3 - item.slot % 2;
         var a = item.baseAngle + (item.isCore ? corePhase : orbitOffset * TIERS[3].speed);
@@ -247,8 +327,12 @@
         item.transform = transform;
       }
     }
-    // Discard a fading message if a moving planet enters its space.
-    if (!mob && activeBubbles) activeBubbles.forEach(function (bubble) {
+    if (activeBubbles) activeBubbles.forEach(function (bubble) {
+      if (!bubble.el.parentNode) return;
+      if (mob) {
+        followMobileBubble(bubble);
+        return;
+      }
       if (nodeEls.some(function (n) {
         return n.px > bubble.x - 56 && n.px < bubble.x + bubble.width + 56 &&
           n.py > bubble.y - 74 && n.py < bubble.y + 78;
@@ -322,7 +406,7 @@
     if (popoverHideTimer) { clearTimeout(popoverHideTimer); popoverHideTimer = null; }
     var s = item.star;
     hoverSlowdown = true;
-    highlightOrbit(item.tier);
+    highlightOrbit(isMobView() ? item.mobileTier : item.tier);
     if (!motionPaused && !isMobView()) {
       orreryWrap.style.setProperty('--pan-x', (0.5 - item.px / ow) * 32 + 'px');
       orreryWrap.style.setProperty('--pan-y', (0.5 - item.py / oh) * 22 + 'px');
@@ -457,8 +541,8 @@
     g.style.width = size.toFixed(1) + 'px';
     g.style.height = size.toFixed(1) + 'px';
     g.style.setProperty('--warp-col', item.star.accent_color || '#FF6A1A');
-    g.dataset.planet = item.star.slug;
-    g.appendChild(item.el.querySelector('.planet-surface').cloneNode(false));
+    var orbImg = item.el.querySelector('.star-orb img');
+    if (orbImg) g.appendChild(orbImg.cloneNode(false));
     document.body.appendChild(g);
     warpEl = g;
     /* 下一帧再加 class，让初始态先落地，transition 才会触发 */
@@ -477,19 +561,45 @@
     orreryNodes.innerHTML = ''; nodeEls = []; measureOrrery();
     stars.forEach(function (s) {
       var a = document.createElement('a');
-      a.className = 'star-node' + (s.is_core ? ' is-core' : '');
+      var liveOn = !!(s.live && s.live.live_status === 'ON');
+      a.className = 'star-node' + (s.is_core ? ' is-core' : '') + (liveOn ? ' is-live' : '');
       a.dataset.planet = s.slug;
       a.href = starHref(s);
       if (s.is_core) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
       a.style.setProperty('--star-col', s.accent_color || '#FF6A1A');
-      var liveOn = s.live && s.live.live_status === 'ON';
-      a.innerHTML =
-        '<div class="star-orb"><span class="planet-belt" aria-hidden="true"></span><span class="planet-surface" aria-hidden="true"></span>' +
-          (s.is_core ? '<span class="planet-belt belt-front" aria-hidden="true"></span><span class="star-core-badge">' + esc(s.role) + '<svg class="ni-ico ni-ico-ur" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 11.2L11.2 4.8"/><path d="M5.8 4.8h5.4v5.4"/></svg></span>' : '') +
-          '<img src="' + esc(s.avatar_proxy) + '" alt="' + esc(s.name) + '" width="' + (s.is_core ? 74 : 52) + '" height="' + (s.is_core ? 74 : 52) + '">' +
-          (liveOn ? '<span class="star-live-ring" aria-hidden="true"></span><span class="star-live-tag">LIVE</span>' : '') +
-        '</div>' +
-        '<span class="star-label"><i class="dot" aria-hidden="true"></i><span>' + esc(s.name.replace(/【牛牛】/g, '')) + '</span></span>';
+      var orb = document.createElement('div');
+      orb.className = 'star-orb';
+      var belt = document.createElement('span');
+      belt.className = 'planet-belt';
+      belt.setAttribute('aria-hidden', 'true');
+      orb.appendChild(belt);
+      if (s.is_core) {
+        var front = document.createElement('span');
+        front.className = 'planet-belt belt-front';
+        front.setAttribute('aria-hidden', 'true');
+        orb.appendChild(front);
+        var badge = document.createElement('span');
+        badge.className = 'star-core-badge';
+        badge.innerHTML = esc(s.role) + '<svg class="ni-ico ni-ico-ur" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 11.2L11.2 4.8"/><path d="M5.8 4.8h5.4v5.4"/></svg>';
+        orb.appendChild(badge);
+      }
+      var img = document.createElement('img');
+      img.src = s.avatar_proxy || '';
+      img.alt = s.name || '';
+      img.width = s.is_core ? 84 : 62;
+      img.height = s.is_core ? 84 : 62;
+      orb.appendChild(img);
+      if (liveOn) {
+        var ring = document.createElement('span');
+        ring.className = 'star-live-ring';
+        ring.setAttribute('aria-hidden', 'true');
+        orb.appendChild(ring);
+      }
+      var label = document.createElement('span');
+      label.className = 'star-label';
+      label.innerHTML = '<i class="dot" aria-hidden="true"></i><span>' + esc(s.name.replace(/【牛牛】/g, '')) + '</span>';
+      a.appendChild(orb);
+      a.appendChild(label);
       var item = { star: s, el: a, isCore: !!s.is_core, baseAngle: (Number(s.orbit_angle) || 0) * Math.PI / 180, px: ow * 0.5, py: oh * 0.5 };
       a.addEventListener('pointerenter', function (ev) { if (ev.pointerType !== 'touch') showStarPopover(item); });
       a.addEventListener('click', function (ev) {
@@ -516,6 +626,7 @@
       group.sort(function (a,b) { return a.baseAngle - b.baseAngle; });
       group.forEach(function (n, i) {
         n.slot = i;
+        setMobilePath(n);
         n.baseAngle = (i + (core ? 0 : 0.5)) * Math.PI * 2 / group.length;
         n.tier = core ? 1 : 3 - i % 2;
       });
@@ -1333,30 +1444,68 @@
     }
   }
 
-  function bubbleSpot(targetNode, mobile, bw) {
-    var candidates = mobile
-      ? [0.302, 0.696].map(function (row) {
-          return { x: (ow - bw) / 2, y: oh * row - 15 };
-        }).sort(function (a, b) { return Math.abs(a.y - targetNode.py) - Math.abs(b.y - targetNode.py); })
-      : [76, -bw - 76].flatMap(function (dx) {
-          return [-20, -72, 30, -106, 80].map(function (dy) {
-            return { x: targetNode.px + dx, y: targetNode.py + dy, tail: dx > 0 ? 'left' : 'right' };
-          });
-        });
-    if (!mobile) {
-      candidates.push({x: targetNode.px - bw / 2, y: targetNode.py - 112},
-        {x: targetNode.px - bw / 2, y: targetNode.py + 88});
+  // Include the badge and label in the clearance without reading layout on each frame.
+  function mobileBubbleFits(x, y, width, self) {
+    if (x < 4 || x + width > ow - 4 || y < 4 || y > oh - 36) return false;
+    if (activeBubbles.some(function (b) {
+      return b !== self && b.el.parentNode && Math.abs(y - b.y) < 36 &&
+        x < b.x + b.width + 6 && x + width + 6 > b.x;
+    })) return false;
+    return !nodeEls.some(function (n) {
+      var half = n.isCore ? 56 : 42;
+      return n.px > x - half && n.px < x + width + half &&
+        n.py > y - (n.isCore ? 47 : 39) && n.py < y + (n.isCore ? 85 : 71);
+    });
+  }
+
+  function mobileBubbleSpot(target, width) {
+    var best, distance = Infinity;
+    for (var y = 6; y <= oh - 36; y += 12) {
+      for (var x = 6; x <= ow - width - 4; x += 12) {
+        var dx = x + width / 2 - target.px, dy = y + 15 - target.py;
+        var d = dx * dx + dy * dy;
+        if (d < distance && mobileBubbleFits(x, y, width)) {
+          best = { x: x, y: y };
+          distance = d;
+        }
+      }
     }
+    return best;
+  }
+
+  function followMobileBubble(b) {
+    var x = Math.max(4, Math.min(ow - b.width - 4, b.target.px + b.dx));
+    var y = Math.max(4, Math.min(oh - 36, b.target.py + b.dy));
+    if (!mobileBubbleFits(x, y, b.width, b)) {
+      // Slide along a planet's boundary; retire a bubble if its gap closes.
+      if (mobileBubbleFits(x, b.y, b.width, b)) y = b.y;
+      else if (mobileBubbleFits(b.x, y, b.width, b)) x = b.x;
+      else if (mobileBubbleFits(b.x, b.y, b.width, b)) return;
+      else { b.el.remove(); return; }
+    }
+    b.x = x;
+    b.y = y;
+    b.el.style.translate = (x - b.originX).toFixed(1) + 'px ' + (y - b.originY).toFixed(1) + 'px';
+  }
+
+  function bubbleSpot(targetNode, mobile, bw) {
+    if (mobile) return mobileBubbleSpot(targetNode, bw);
+    var candidates = [76, -bw - 76].flatMap(function (dx) {
+      return [-20, -72, 30, -106, 80].map(function (dy) {
+        return { x: targetNode.px + dx, y: targetNode.py + dy, tail: dx > 0 ? 'left' : 'right' };
+      });
+    });
+    candidates.push({x: targetNode.px - bw / 2, y: targetNode.py - 112},
+      {x: targetNode.px - bw / 2, y: targetNode.py + 88});
     return candidates.find(function (p) {
       if (p.x < 4 || p.x + bw > ow - 4 || p.y < 12 || p.y > oh - 46) return false;
-      if (!mobile && p.x < titleRight && p.y < titleBottom) return false;
+      if (p.x < titleRight && p.y < titleBottom) return false;
       if (activeBubbles.some(function (ab) {
         return Math.abs(p.x - ab.x) < bw + 8 && Math.abs(p.y - ab.y) < 56;
       })) return false;
-      var margin = mobile ? 46 : 72;
       return !nodeEls.some(function (n) {
-        return n.px > p.x - margin && n.px < p.x + bw + margin &&
-          n.py > p.y - (mobile ? 62 : 78) && n.py < p.y + (mobile ? 60 : 82);
+        return n.px > p.x - 72 && n.px < p.x + bw + 72 &&
+          n.py > p.y - 78 && n.py < p.y + 82;
       });
     });
   }
@@ -1378,8 +1527,7 @@
       busyRooms[ab.roomId] = Math.max(busyRooms[ab.roomId] || 0, ab.createdAt);
     });
 
-    // On narrow screens use the two wide gaps between paired planets.
-    var bw = mobile ? Math.min(166, Math.floor(ow * .64 - 106)) : Math.min(218, Math.round(ow * .18));
+    var bw = mobile ? Math.min(166, Math.floor(ow * .36)) : Math.min(218, Math.round(ow * .18));
     if (bw < 80) return;
 
     // Try each room once before giving up on a crowded orbit.
@@ -1421,10 +1569,10 @@
     displayedChats.add(pick.event.key);
     layer.appendChild(b);
     // Link the message to its moving source without changing the orbit transform.
-    var surface = pick.target.el.querySelector('.planet-surface');
+    var orb = pick.target.el.querySelector('.star-orb');
     var flash = null;
-    if (!prefersReduced && surface && surface.animate) {
-      flash = surface.animate([
+    if (!prefersReduced && orb && orb.animate) {
+      flash = orb.animate([
         { outline: '1px solid #fff0', outlineOffset: '1px' },
         { outline: '2px solid #fff', outlineOffset: '3px', offset: 0.24 },
         { outline: '1px solid #fff0', outlineOffset: '12px' }
@@ -1432,6 +1580,9 @@
     }
 
     var rec = { el: b, flash: flash, roomId: ridStr, x: bx, y: by, width: bw, createdAt: now };
+    if (mobile) Object.assign(rec, {
+      target: pick.target, originX: bx, originY: by, dx: bx - pick.target.px, dy: by - pick.target.py
+    });
     activeBubbles.push(rec);
     setTimeout(function () {
       if (b.parentNode) b.parentNode.removeChild(b);
@@ -2660,15 +2811,23 @@
           nodeEls.forEach(function (item) {
             var next = bySlug[item.star.slug];
             if (!next) return;
-            var wasLive = item.star.live && item.star.live.live_status === 'ON';
-            var nowLive = next.live && next.live.live_status === 'ON';
+            var wasLive = !!(item.star.live && item.star.live.live_status === 'ON');
+            var nowLive = !!(next.live && next.live.live_status === 'ON');
             item.star = next;
             if (wasLive === nowLive) return;
+            item.el.classList.toggle('is-live', nowLive);
             var orb = item.el.querySelector('.star-orb');
-            if (nowLive) {
-              orb.insertAdjacentHTML('beforeend', '<span class="star-live-ring" aria-hidden="true"></span><span class="star-live-tag">LIVE</span>');
-            } else {
-              orb.querySelectorAll('.star-live-ring,.star-live-tag').forEach(function (el) { el.remove(); });
+            if (orb) {
+              if (nowLive) {
+                if (!orb.querySelector('.star-live-ring')) {
+                  var ring = document.createElement('span');
+                  ring.className = 'star-live-ring';
+                  ring.setAttribute('aria-hidden', 'true');
+                  orb.appendChild(ring);
+                }
+              } else {
+                orb.querySelectorAll('.star-live-ring').forEach(function (el) { el.remove(); });
+              }
             }
             if (focusSlug === next.slug) showStarPopover(item);
           });
