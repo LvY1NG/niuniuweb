@@ -10,9 +10,19 @@
 <link rel="icon" type="image/png" href="/assets/logo.png?v=__V_LOGO__">
 <link rel="apple-touch-icon" href="/assets/logo.png?v=__V_LOGO__">
 <link rel="preconnect" href="https://huyaimg.msstatic.com">
-<link rel="preload" as="image" href="/assets/cosmos-bg.jpg?v=__V_COSMOS_BG__" fetchpriority="high">
+<link rel="preload" as="image" href="/assets/planets-ae675508.webp">
 <script>
 (function () {
+  try {
+    var mode = localStorage.getItem('nn-home-theme');
+    if (mode === 'dark' || mode === 'light' || mode === 'system') document.documentElement.dataset.homeTheme = mode;
+    document.documentElement.classList.toggle('night', mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme:dark)').matches));
+  } catch (e) {}
+  var sky = document.createElement('link');
+  sky.rel = 'preload';
+  sky.as = 'image';
+  sky.href = document.documentElement.classList.contains('night') ? '/assets/deep-space-0a1cd4fd.webp' : '/assets/cloud-sky-a1de18b3.webp';
+  document.head.appendChild(sky);
   var h = location.hash || '';
   if (/^#\/(room|highlights|arena|gifters|gifter|digest|me)\b/.test(h)) {
     location.replace('/data' + h);
@@ -40,11 +50,14 @@
       <span class="hp-nav-pill" id="hpNavPill" aria-hidden="true"></span>
       <a class="hp-link is-on" href="#cosmosStage" data-hp="star">星图</a>
       <a class="hp-link" href="#worlds" data-hp="worlds">主播专区</a>
-      <a class="hp-link" href="#cinema" data-hp="cinema">应援墙</a>
+      <a class="hp-link" href="#supportWall" data-hp="cinema">应援墙</a>
       <a class="hp-link" href="#builders" data-hp="builders">建造者</a>
     </nav>
   </div>
   <div class="tb-right">
+    <button class="theme-cycle" id="homeTheme" type="button" aria-label="切换主题">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 0 0 18Z"/></svg>
+    </button>
     <button type="button" class="cmd-trigger hp-cmd" id="cmdOpenBtn" aria-label="打开快捷搜索面板">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
       <span class="hp-cmd-txt">搜索</span>
@@ -141,8 +154,9 @@
   <nav class="hp-drawer-nav" aria-label="页面导览">
     <a href="#cosmosStage" data-drawer-close><i>01</i><span>星图首页</span><em>回到宇宙星图</em></a>
     <a href="#worlds" data-drawer-close><i>02</i><span>主播专区</span><em>八座星球环绕</em></a>
-    <a href="#family" data-drawer-close><i>03</i><span>全家福</span><em>全员纪念画卷</em></a>
-    <a href="#cinema" data-drawer-close><i>04</i><span>切片与应援墙</span><em>B 站切片 · 星光便签</em></a>
+    <a href="#family" data-drawer-close><i>03</i><span>全家福</span><em>云端纪念册</em></a>
+    <a href="#cinema" data-drawer-close><i>04</i><span>宇宙放映厅</span><em>切片与写真</em></a>
+    <a href="#supportWall" data-drawer-close><i>✦</i><span>星光应援墙</span><em>写应援卡</em></a>
     <a href="#builders" data-drawer-close><i>05</i><span>宇宙建造者</span><em>共建者与星球</em></a>
   </nav>
   <div class="hp-drawer-group">
@@ -162,14 +176,14 @@
 <!-- ==================== 60fps 全屏动态星环主舞台（实时弹幕气泡 + 底部高能快讯轨） ==================== -->
 <section class="cosmos-stage" id="cosmosStage" aria-label="牛牛宇宙动态交互星图">
   <div class="cosmos-bg-wrap" id="cosmosBgWrap" aria-hidden="true">
-    <img class="cosmos-bg-img" src="/assets/cosmos-bg.jpg?v=__V_COSMOS_BG__" alt="" fetchpriority="high" decoding="async" width="1600" height="900">
+    <div class="cosmos-bg-img"></div>
     <div class="cosmos-scrim"></div>
   </div>
   <canvas class="cosmos-canvas" id="cosmosCanvas" aria-hidden="true"></canvas>
 
   <div class="stage-corner-left">
     <h1 class="stage-h1">牛牛宇宙</h1>
-    <p class="stage-lead">全公会 10 间直播间实时脉搏 · 点击星体直达虎牙现场或进入主播独立世界。</p>
+    <p class="stage-lead">点击星球，探索主播世界或直达直播间。</p>
     <div class="stage-chips-row">
       <div class="stage-live-chip">
         <span class="pulse-dot" aria-hidden="true"></span>
@@ -193,8 +207,8 @@
     <svg class="orrery-svg" viewBox="0 0 1000 580" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
       <defs>
         <radialGradient id="binaryAura" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="#FFFDF2" stop-opacity="0.76"/>
-          <stop offset="42%" stop-color="#FFD08A" stop-opacity="0.24"/>
+          <stop offset="0%" stop-color="#a1a5ff" stop-opacity="0.14"/>
+          <stop offset="42%" stop-color="#9fafff" stop-opacity="0.08"/>
           <stop offset="100%" stop-color="#FFD08A" stop-opacity="0"/>
         </radialGradient>
       </defs>
@@ -219,7 +233,12 @@
   <!-- 底部实时高能快讯轨 + 向下导览 -->
   <div class="stage-bottom-dock">
     <div class="pulse-dock" id="stagePulseDock" aria-label="牛牛宇宙实时快讯">
-      <span class="pulse-dock-tag"><span class="pulse-dot"></span>此刻现场</span>
+      <button type="button" class="pulse-dock-tag" id="feedToggle" aria-expanded="false" aria-controls="feedHistory"><span class="pulse-dot"></span><span id="feedLabel">最近动态</span>⌃</button>
+      <div hidden id="feedHistory" aria-label="最近动态">
+        <div class="feed-tools"><button type="button" id="highlightToggle" aria-controls="homeHighlights" aria-pressed="false">今日高光</button><a href="/data#/highlights">打开高光雷达 ↗</a></div>
+        <div id="feedList"></div>
+        <div id="homeHighlights" hidden aria-live="polite"></div>
+      </div>
       <div class="pulse-dock-track" id="pulseDockTrack">
         <span class="pulse-dock-item">正在同步全公会最新弹幕与高能礼物…</span>
       </div>
@@ -240,7 +259,7 @@
     <section class="sec" id="hub">
       <div class="pulse-band" data-rv>
         <div class="pb-head">
-          <div class="pb-eyebrow"><span class="pb-eyebrow-line"></span>01 · 今日脉搏<span class="pb-eyebrow-en mono">LIVE PULSE</span><span class="hp-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span></div>
+          <div class="pb-eyebrow"><span class="chapter-no">01</span>今日脉搏<span class="pb-eyebrow-en mono">LIVE PULSE</span><span class="hp-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span></div>
           <div class="pb-big-row">
             <div class="pb-big mono" id="bentoTotalRev">-- 条弹幕</div>
             <span class="duel-quote-pill" id="duelHeadline">正在统计今日实时战况…</span>
@@ -272,7 +291,7 @@
       <div class="head-row">
         <div>
           <h2 class="h1">主播专区</h2>
-          <div class="eyebrow">02 · 八座独立星球 · 拖动环绕探索</div>
+          <div class="eyebrow"><span class="chapter-no">02</span>选择一位主播，进入专属星球</div>
         </div>
         <div class="filter-bar">
           <div class="seg-tabs" id="worldModeTabs" role="group" aria-label="浏览模式">
@@ -291,71 +310,55 @@
       <div class="worlds-showcase" id="worldsShowcase"></div>
     </section>
 
-    <!-- [03] 全家福 · 横向展开的全员纪念画卷 -->
+    <!-- [03] 全家福 · 云端纪念册 -->
     <section class="sec" id="family">
       <div class="head-row">
         <div>
-          <h2 class="h1">全家福 · 全员纪念画卷</h2>
-          <div class="eyebrow">03 · 十位主播 · 十颗星 · 一卷同行</div>
+          <h2 class="h1">牛牛宇宙 · 我们的全家福</h2>
+          <div class="eyebrow"><span class="chapter-no">03</span>十颗星，各自闪耀，相聚在同一片天空</div>
         </div>
         <div class="head-acts">
-          <button type="button" class="btn btn-outline" id="familyPosterBtn">展开原版合影</button>
-          <button type="button" class="btn btn-outline" id="familyOpenLightbox">全屏查看</button>
+          <button type="button" class="btn btn-outline" id="familyOpenLightbox">查看大图</button>
           <a class="btn btn-cta" href="/assets/niuniu-family.jpg" download="牛牛传媒全家福.jpg">保存壁纸</a>
         </div>
       </div>
       <div class="scroll-stage" id="scrollStage">
-        <div class="scroll-roller scroll-roller-l" aria-hidden="true"><i></i><i></i></div>
-        <div class="scroll-viewport" id="scrollViewport">
-          <div class="scroll-paper">
-            <div class="scroll-head">
-              <span class="scroll-seal">牛牛传媒</span>
-              <div class="scroll-title">全员纪念画卷</div>
-              <div class="scroll-sub">十颗星 · 不分先后 · 各自发光 · 二〇二六</div>
-            </div>
-            <div class="scroll-body">
-              <div class="scroll-orbit o1" aria-hidden="true"></div>
-              <div class="scroll-orbit o2" aria-hidden="true"></div>
-              <button type="button" class="scroll-photo" id="scrollPhotoBtn" aria-label="点击查看原版全家福大图">
-                <span class="sp-tape" aria-hidden="true"></span>
-                <img src="/assets/niuniu-family.jpg" alt="牛牛传媒全员全家福" loading="lazy" decoding="async" width="1080" height="1920">
-                <span class="sp-cap">原版合影 · 点击放大</span>
-                <span class="scroll-loupe" id="scrollLoupe" aria-hidden="true"><img src="/assets/niuniu-family.jpg" alt="" loading="lazy" decoding="async"></span>
-              </button>
-              <div class="scroll-members" id="scrollMembers" aria-live="polite"></div>
-            </div>
-            <div class="scroll-foot">
-              <span class="scroll-endnote">愿每一颗星，都在自己的轨道上发光。</span>
-              <span class="scroll-stamp-wrap">
-                <span class="scroll-stamp-note" id="scrollStampNote" aria-live="polite"></span>
-                <button type="button" class="scroll-stamp" id="scrollStamp" aria-pressed="false" title="点击打卡盖章">团魂<br>2026</button>
-              </span>
-            </div>
-          </div>
+        <div class="album-sky">
+          <button type="button" class="scroll-photo" id="scrollPhotoBtn" aria-label="放大查看全家福">
+            <img src="/assets/niuniu-family.jpg" alt="牛牛传媒全员全家福" loading="lazy" decoding="async" width="1080" height="1920">
+            <span class="scroll-loupe" id="scrollLoupe" aria-hidden="true"><img src="/assets/niuniu-family.jpg" alt="" loading="lazy" decoding="async"></span>
+          </button>
+          <div class="scroll-members" id="scrollMembers" aria-label="全家福成员" role="group"></div>
         </div>
-        <div class="scroll-roller scroll-roller-r" aria-hidden="true"><i></i><i></i></div>
+        <div class="album-foot">
+          <button type="button" class="scroll-stamp" id="scrollStamp" aria-pressed="false" title="点击打卡盖章">
+            <img src="/assets/logo.png?v=__V_LOGO__" alt="" width="28" height="28">
+            <span>星光纪念章</span>
+          </button>
+          <span class="scroll-stamp-note" id="scrollStampNote" aria-live="polite"></span>
+        </div>
       </div>
-      <div class="scroll-hint"><span class="mono">←</span> 拖动 / 横向滚动 展开画卷 <span class="mono">→</span></div>
     </section>
 
     <!-- [04] B站热门切片分享卡 × 星光应援墙 -->
     <section class="sec" id="cinema">
       <div class="head-row">
         <div>
-          <h2 class="h1">B站切片精选与星光应援墙</h2>
-          <div class="eyebrow">04 · 热门切片 × 各主播主题色星光便签</div>
+          <h2 class="h1">宇宙放映厅</h2>
+          <div class="eyebrow"><span class="chapter-no">04</span>看精彩切片，给喜欢的主播写一句应援</div>
         </div>
         <div class="head-acts">
-          <button type="button" class="btn btn-outline" id="openAllClipsBtn">逛全部切片</button>
-          <a class="btn btn-outline" href="/admin">打开水友协作后台<svg class="ni-ico ni-ico-ur" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 11.2L11.2 4.8"/><path d="M5.8 4.8h5.4v5.4"/></svg></a>
+          <a class="btn btn-outline wall-shortcut" href="#supportWall">去应援</a>
+          <button type="button" class="btn btn-outline" id="openAllClipsBtn">全部切片</button>
+          <a class="btn btn-outline" href="/admin">水友协作后台<svg class="ni-ico ni-ico-ur" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 11.2L11.2 4.8"/><path d="M5.8 4.8h5.4v5.4"/></svg></a>
         </div>
       </div>
 
       <div class="bento-grid cinema-grid">
-        <!-- 左 7 列：B站微信风格分享卡网格 + 精选画廊条 -->
+        <!-- 左 7 列：切片主画面与选片条 + 精选画廊条 -->
         <div class="bento span-7 cinema-bento">
           <div class="bento-kicker">
-            <span>B站最新切片 · 点击卡片直达原片</span>
+            <span>精选切片</span>
             <span class="badge badge-bili" id="cinemaNowBadge"><span class="dot"></span>定时自动同步</span>
           </div>
           <div class="bili-filter-row" id="biliFilterRow" role="group" aria-label="按主播筛选 B站切片"></div>
@@ -368,24 +371,25 @@
         </div>
 
         <!-- 右 5 列：实时水友应援墙 + 首页快捷留言表单 -->
-        <div class="bento span-5 wall-bento hp-wall-board">
+        <div class="bento span-5 wall-bento hp-wall-board" id="supportWall">
           <div class="bento-kicker">
             <span>星光应援墙</span>
             <span class="mono" id="wallCountHint" style="color:var(--ink-2)">实时收录</span>
           </div>
           <div class="wall-constellation" id="wallConstellation" role="group" aria-label="按主播筛选星光便签"></div>
-          <div class="wall-feed" id="wallFeed"></div>
+          <div class="wall-feed" id="wallFeed" role="region" aria-label="应援留言" tabindex="0"></div>
+          <div id="wallLikeStatus" role="status"></div>
           <form class="wall-quick-form" id="quickWallForm">
-            <div class="wqf-title">顺手留下一句应援，一起点亮牛牛宇宙</div>
+            <div class="wqf-title">写一张应援卡</div>
             <div class="wqf-row">
               <select class="wqf-inp" id="wqfStar" aria-label="选择主播"></select>
               <input class="wqf-inp" id="wqfNick" aria-label="你的水友昵称" type="text" maxlength="20" placeholder="你的水友昵称" required>
             </div>
             <div class="wqf-row wqf-row-msg">
-              <input class="wqf-inp" id="wqfContent" aria-label="应援留言" type="text" maxlength="140" placeholder="写一句夸夸、接梗或应援…" required>
+              <input class="wqf-inp" id="wqfContent" aria-label="应援留言" type="text" maxlength="140" placeholder="写下想对主播说的话…" required>
               <button type="submit" class="btn btn-cta" id="wqfSubmitBtn">发送应援</button>
             </div>
-            <div class="wqf-msg" id="wqfFeedback" aria-live="polite"></div>
+            <span id="wallCount">0 / 140</span><div class="wqf-msg" id="wqfFeedback" aria-live="polite"></div>
           </form>
         </div>
       </div>
@@ -396,7 +400,7 @@
       <div class="head-row">
         <div>
           <h2 class="h1">宇宙建造者</h2>
-          <div class="eyebrow">05 · 把星球一颗颗造出来的人</div>
+          <div class="eyebrow"><span class="chapter-no">05</span>把星球一颗颗造出来的人</div>
         </div>
         <div class="head-acts">
           <a class="btn btn-outline" href="https://github.com/Soonkeira/niuniuweb/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">共建指南</a>
@@ -407,20 +411,22 @@
       <div class="bento-grid builders-grid">
         <div class="bento span-8 builders-bento">
           <div class="bento-kicker">
-            <span>建造者名册</span>
+            <span>建造者星座</span>
             <span class="mono" id="buildersCountHint" style="color:var(--ink-2)">同步 GitHub 贡献记录中…</span>
           </div>
-          <div class="builders-list" id="buildersList"></div>
+          <div class="builder-sky" id="builderSky" role="group" aria-label="选择头像查看建造者贡献" hidden></div>
+          <button type="button" class="btn btn-outline" id="builderExpand" aria-expanded="false" aria-controls="buildersList" hidden>展开完整名册</button>
+          <div class="builders-list" id="buildersList" aria-label="建造者贡献" role="region"></div>
         </div>
 
         <div class="bento span-4 claim-bento">
           <div class="bento-kicker">
-            <span>星系建造进度 · 欢迎持续接力</span>
+            <span>星系建造进度</span>
             <span class="badge badge-accent" id="claimProgressBadge">-- / 8</span>
           </div>
           <div class="claim-bar-wrap" aria-hidden="true"><div class="claim-bar-fill" id="claimBarFill" style="width:12.5%"></div></div>
           <div class="claim-roster" id="claimRoster"></div>
-          <a class="btn btn-cta claim-cta" href="https://github.com/Soonkeira/niuniuweb/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Fork 提 PR · 认领新站或接力优化<svg class="ni-ico ni-ico-ur" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 11.2L11.2 4.8"/><path d="M5.8 4.8h5.4v5.4"/></svg></a>
+          <a class="btn btn-cta claim-cta" href="https://github.com/Soonkeira/niuniuweb/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">加入共建<svg class="ni-ico ni-ico-ur" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 11.2L11.2 4.8"/><path d="M5.8 4.8h5.4v5.4"/></svg></a>
         </div>
       </div>
     </section>
@@ -458,7 +464,7 @@
     </div>
   </div>
   <div class="nd-body">
-    <img id="dialogImg" src="/assets/niuniu-family.jpg" alt="大图预览" loading="lazy" decoding="async">
+    <img id="dialogImg" tabindex="0" role="button" aria-label="放大或还原图片" src="/assets/niuniu-family.jpg" alt="大图预览" loading="lazy" decoding="async">
   </div>
 </dialog>
 
