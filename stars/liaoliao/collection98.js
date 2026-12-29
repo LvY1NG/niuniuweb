@@ -1,6 +1,8 @@
 // 写真按组编辑。照片编号对应 /stars/liaoliao/media/folio/ 中的编号，第三项为旧收藏键，false 表示静态。
 // 每组包含标题、题记和照片编号，第一张为主图。可省略配图。
-window.collection98={
+(()=>{
+const collection={
+ extras:[],
  catalog:[
  [68,'林荫道'],[1,'白绒围巾',false],[96,'黑框眼镜'],
  [31,'星屑'],[27,'窗边'],[60,'青花','noon-hero'],
@@ -22,3 +24,7 @@ window.collection98={
   ['BV1xhUvzUEYL','dance',912,13]
  ]
 };
+// 会员收藏按同一份目录验证，不另存一套写真编号。
+if(typeof window!=='undefined')window.collection98=collection;
+if(typeof module!=='undefined')module.exports=collection;
+})();

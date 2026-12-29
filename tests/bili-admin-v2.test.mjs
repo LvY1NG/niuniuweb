@@ -183,9 +183,9 @@ function createMemoryDb() {
           state.clips.push({
             id, star_slug: params[0], title: params[1], platform: params[2], url: params[3],
             cover_url: params[4], duration: params[5], tags: params[6], featured: 0, author_nick: params[7],
-            status: 'approved', bvid: params[8], description: params[9], play_count: params[10],
-            pub_ts: params[11], source: 'manual', up_mid: '', ip_hash: params[12] || '', member_id: params[13] || 0,
-            member_verified: params[14] || 0, created_at: params[15] || Date.now(),
+            status: params[8], bvid: params[9], description: params[10], play_count: params[11],
+            pub_ts: params[12], source: 'manual', up_mid: '', ip_hash: params[13] || '', member_id: params[14] || 0,
+            member_verified: params[15] || 0, created_at: params[16] || Date.now(),
           });
         }
         return { lastInsertRowid: id };

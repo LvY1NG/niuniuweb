@@ -49,6 +49,7 @@ button{cursor:pointer}
 
 /* 通用表单与按钮 */
 .a-field{display:flex; flex-direction:column; gap:6px; margin-bottom:14px; min-width:0}
+.a-field[hidden]{display:none}
 .a-field label{font-size:13px; font-weight:600; color:var(--text-2)}
 .a-inp, .a-ta, .a-sel{
   width:100%; min-width:0; padding:9px 12px; border-radius:10px; border:1px solid #D5D8E2;

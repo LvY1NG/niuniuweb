@@ -21,6 +21,11 @@ import { weeklyBallot } from './qiaoqiao-week.mjs';
 import { createGuideHandler, postgresGuides } from './liaoliao-guides.mjs';
 import { createKevinContributorsService } from './kevin-contributors.mjs';
 import { isVerificationChat } from './rollup.mjs';
+import { submissionStatus } from './liaoliao-submissions.mjs';
+import { readFavorites, updateFavorite } from './liaoliao-favorites.mjs';
+import { GALLERY_LOOKUP_PATH, GALLERY_LOOKUP_RATE, checkHistory, publicTarget, readGalleryLookup, readHistory } from './liaoliao-history.mjs';
+import { readReceipts } from './liaoliao-receipts.mjs';
+import withReels from './liaoliao-detail-reels.cjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -125,19 +130,19 @@ export const STAR_ROSTER = [
     slug: 'liaoliao',
     room_id: '31460383',
     name: '了了【牛牛】',
-    badge_name: 'i了',
-    role: 'CS2 主播',
-    category: 'CS2',
+    badge_name: '知了',
+    role: '虎牙户外主播',
+    category: '户外',
     is_core: 0,
     orbit_tier: 1,
     orbit_angle: 22,
     theme_key: 'film-zine',
     accent_color: '#9F2B3F',
-    tagline: '法式胶片画报星 · 清冷氛围感与高能整活并存',
-    bio: '牛牛传媒 CS2 主播，直播间节目效果拉满、金句频出。欢迎 i了 们进来翻看名场面切片、收藏壁纸表情包或在留言墙打卡。',
-    schedule_text: '每日晚间开播（具体以直播间动态为准）',
-    announcement: '欢迎来到「了了」的胶片画报星球！名场面切片、高清壁纸与表情包持续征集中。',
-    tags: ['法式胶片画报', 'i了', 'CS2'],
+    tagline: '和了了一起去吹风',
+    bio: '虎牙户外主播。出门看风景，偶尔也在直播间唱几句歌。',
+    schedule_text: '开播时间以虎牙直播间为准',
+    announcement: '欢迎知了们来分享了了的名场面和写真。',
+    tags: ['户外', '清唱', '知了'],
   },
   {
     slug: 'qiaoqiao',
@@ -268,6 +273,28 @@ export const STAR_ROSTER = [
 ];
 
 export const STAR_BY_SLUG = new Map(STAR_ROSTER.map((s) => [s.slug, s]));
+
+// 旧库启动时不会重写档案。只在公开页替换仍与旧模板完全相同的字段。
+const oldLiaoliao = {
+  role: 'CS2 主播',
+  category: 'CS2',
+  tagline: '法式胶片画报星 · 清冷氛围感与高能整活并存',
+  bio: '牛牛传媒 CS2 主播，直播间节目效果拉满、金句频出。欢迎 i了 们进来翻看名场面切片、收藏壁纸表情包或在留言墙打卡。',
+  schedule_text: '每日晚间开播（具体以直播间动态为准）',
+  announcement: '欢迎来到「了了」的胶片画报星球！名场面切片、高清壁纸与表情包持续征集中。',
+};
+function publicStarRow(row, defaults) {
+  if (row.slug !== 'liaoliao') return row;
+  const profile = { ...row };
+  for (const [key, legacy] of Object.entries(oldLiaoliao)) {
+    if (row[key] === legacy) profile[key] = defaults[key];
+  }
+  if (JSON.stringify(safeJsonParse(row.tags_json, null)) === '["法式胶片画报","i了","CS2"]') {
+    profile.tags_json = JSON.stringify(defaults.tags);
+    if (row.badge_name === 'i了' && row.role === oldLiaoliao.role) profile.badge_name = defaults.badge_name;
+  }
+  return profile;
+}
 export const STAR_BY_ROOM = new Map(STAR_ROSTER.map((s) => [s.room_id, s]));
 
 const RESIDENT_LEVEL_PRIORITY = Object.freeze(['graduate', 'star', 'planet', 'satellite', 'calf']);
@@ -1373,7 +1400,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
   const noteCountRow = await db.qGet('SELECT COUNT(*) AS c FROM wall_notes');
   if (!noteCountRow || Number(noteCountRow.c) === 0) {
     const seedNotes = [
-      ['liaoliao', '牛牛宇宙值班员', '欢迎来到「了了」的法式胶片画报星球！名场面切片、高清壁纸和表情包正在火热征集中，快来留下你的第一张应援信签吧！', 12, now - 600000],
+      // 了了的空墙已有写信入口。新库不预填留言和点赞，已有来信保留。
       ['qiaoqiao', '牛牛宇宙值班员', '欢迎光临乔乔乔大王的奶油猫咖星球！ihu 们可以在这里翻梗、收表情包，也可以直接免注册留一句话上墙！', 9, now - 540000],
       ['huashengmi', '牛牛宇宙值班员', '米崽集合！花生米的暖阳手账星球开张啦，欢迎贴便签、分享可爱壁纸和名场面！', 8, now - 480000],
     ];
@@ -1760,6 +1787,27 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     return admin.allowed_stars.includes(String(slug));
   }
 
+  async function pendingSubmissions(admin, countOnly) {
+    // 先限定可管理的分站，再限制工作台条数。角标按全部待审记录统计。
+    const allStars = admin.role === 'super_admin' || admin.allowed_stars.includes('*');
+    const scope = allStars ? [] : admin.allowed_stars.filter(s => STAR_BY_SLUG.has(s));
+    const scopeSql = allStars ? '' : scope.length ? ' AND star_slug IN (' + scope.map(() => '?').join(',') + ')' : ' AND FALSE';
+    const tables = ['wall_notes', 'memes', 'clips', 'gallery_items'];
+    const where = " WHERE status = 'pending'" + scopeSql;
+    if (countOnly) {
+      const counts = await db.qAll(tables.map(table => 'SELECT COUNT(*) AS c FROM ' + table + where).join(' UNION ALL '),
+        ...tables.flatMap(() => scope));
+      return { total: counts.reduce((n, row) => n + Number(row.c), 0) };
+    }
+    const groups = await Promise.all(tables.map(table =>
+      // 单独统计总数。正文只取当前管理员范围内的前 100 条，避免整批宽行进入窗口。
+      db.qAll('SELECT *, (SELECT COUNT(*) FROM ' + table + where + ') AS pending_count FROM ' +
+        table + where + ' ORDER BY created_at DESC, id DESC LIMIT 100', ...scope, ...scope)));
+    const total = groups.reduce((n, group) => n + Number(group[0]?.pending_count ?? group.length), 0);
+    const [notes, memes, clips, gallery] = groups.map(group => group.map(({ pending_count, ...item }) => item));
+    return { total, notes, memes, clips, gallery };
+  }
+
   function saveUploadedImage(dataUrl) {
     const raw = String(dataUrl || '').trim();
     const m = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw);
@@ -1799,6 +1847,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
 
   function serializeStarProfile(row, liveRoom, totalWeightForShare = 0, shareMetric = 'chats') {
     const roster = STAR_BY_SLUG.get(row.slug) || {};
+    row = publicStarRow(row, roster);
     const lr = liveRoom || null;
     const isCore = Number(row.is_core) === 1;
     const cardCfg = isCore ? null : loadStarCardConfig(row.slug);
@@ -2105,37 +2154,54 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     return { entry: buildResponseEntry(home, { precompress }), until: overview.validUntil };
   }
 
+  const detailClipSql = `
+    SELECT id, title, platform, url, cover_url, duration, tags, featured, author_nick,
+           bvid, description, play_count, pub_ts, source, member_verified, created_at
+    FROM clips WHERE star_slug = ? AND status = 'approved'`;
+  const detailClipOrder = 'ORDER BY featured DESC, COALESCE(NULLIF(pub_ts, 0), created_at) DESC, play_count DESC, id DESC';
+  function publicClip(clip) {
+    const cover_url = resolveClipCoverUrl(clip.cover_url);
+    const cv = mediaPipeline.resolveVariants(cover_url);
+    return { ...clip, cover_url, cover_preview_url: cv.preview_url, cover_thumb_url: cv.thumb_url };
+  }
+
   async function buildStarDetail(slug) {
     const cleanSlug = String(slug || '').trim().toLowerCase();
     const row = await db.qGet('SELECT * FROM star_profiles WHERE slug = ?', cleanSlug);
     if (!row) return null;
 
+    const withHistory = cleanSlug === 'liaoliao';
     const [{ byRoom, overview }, memes, clips, gallery, rawNotes, allStarsRaw] = await Promise.all([
       getLiveMap(),
       db.qAll(`
         SELECT id, term, meaning, category, example, author_nick, member_verified, created_at
         FROM memes WHERE star_slug = ? AND status = 'approved'
-        ORDER BY id DESC LIMIT 100
+        ORDER BY id DESC LIMIT ${withHistory ? 101 : 100}
       `, cleanSlug),
-      db.qAll(`
-        SELECT id, title, platform, url, cover_url, duration, tags, featured, author_nick,
-               bvid, description, play_count, pub_ts, source, member_verified, created_at
-        FROM clips WHERE star_slug = ? AND status = 'approved'
-        ORDER BY featured DESC, COALESCE(NULLIF(pub_ts, 0), created_at) DESC, play_count DESC LIMIT 200
-      `, cleanSlug),
+      db.qAll(`${detailClipSql} ${detailClipOrder} LIMIT 200`, cleanSlug),
       db.qAll(`
         SELECT id, kind, title, image_url, aspect, tags, author_nick, source_url, downloads, likes, member_verified, created_at
         FROM gallery_items WHERE star_slug = ? AND status = 'approved'
-        ORDER BY created_at DESC LIMIT 120
+        ${withHistory ? "AND kind IN ('wallpaper','fanart','sticker')" : ''}
+        ORDER BY created_at DESC, id DESC LIMIT ${withHistory ? 121 : 120}
       `, cleanSlug),
       db.qAll(`
         SELECT id, nick, content, pinned, likes, member_verified, created_at, member_id
         FROM wall_notes WHERE star_slug = ? AND status = 'approved'
-        ORDER BY pinned DESC, created_at DESC LIMIT 100
+        ORDER BY pinned DESC, created_at DESC, id DESC LIMIT ${withHistory ? 101 : 100}
       `, cleanSlug),
       db.qAll('SELECT slug, room_id, name, badge_name, is_core, theme_key, accent_color FROM star_profiles ORDER BY is_core DESC, orbit_tier ASC, orbit_angle ASC'),
     ]);
 
+    // 每类多读一条判断是否还有内容，游标取自拆分图片分类之前。
+    const cursor = (rows, size) => {
+      if (rows.length <= size) return null;
+      rows.length = size;
+      return Number(rows.at(-1).id);
+    };
+    const history = withHistory ? {
+      notes: cursor(rawNotes,100), memes: cursor(memes,100), gallery: cursor(gallery,120)
+    } : null;
     const star = serializeStarProfile(row, byRoom.get(String(row.room_id)));
     const decoratedNotes = await attachWallNoteCosmetics(rawNotes);
     const notes = decoratedNotes.map((n) => ({
@@ -2151,14 +2217,20 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     }));
 
     const galleryWithVariants = gallery.map((g) => mediaPipeline.attachGalleryVariants(g));
+    // 满页才补查总量。补取一条旧片时仍以此处的公开总数为准。
+    const clipCount = cleanSlug === 'liaoliao' && clips.length === 200
+      ? await db.qGet("SELECT COUNT(*) AS c FROM clips WHERE star_slug = ? AND status = 'approved'", cleanSlug)
+      : null;
+    const visibleClips = withHistory ? await withReels(clips, clipCount?.c, missing =>
+      db.qAll(`${detailClipSql} AND platform = 'bilibili' AND bvid IN (${missing.map(() => '?').join(',')})
+        ${detailClipOrder}`, cleanSlug, ...missing), limit =>
+      db.qAll(`${detailClipSql} AND featured = 0 AND created_at > 0
+        ORDER BY created_at DESC, id DESC LIMIT ${limit}`, cleanSlug)) : clips;
     const detail = {
       star,
       memes,
-      clips: clips.map((c) => {
-        const resolvedCover = resolveClipCoverUrl(c.cover_url);
-        const cv = mediaPipeline.resolveVariants(resolvedCover);
-        return { ...c, cover_url: resolvedCover, cover_preview_url: cv.preview_url, cover_thumb_url: cv.thumb_url };
-      }),
+      ...(withHistory ? { history, clips_total: Math.max(clips.length, Number(clipCount?.c) || 0) } : {}),
+      clips: visibleClips.map(publicClip),
       wallpapers: galleryWithVariants.filter((g) => g.kind === 'wallpaper'),
       stickers: galleryWithVariants.filter((g) => g.kind === 'sticker'),
       fanart: galleryWithVariants.filter((g) => g.kind === 'fanart'),
@@ -4882,6 +4954,48 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       return true;
     }
 
+    if (pathname === '/api/member/liaoliao/receipts') {
+      if (req.method !== 'GET') { sendJson(res,405,{error:'仅支持查询'}); return true; }
+      const member = await getMemberFromReq(req);
+      if (!member) { sendJson(res,401,{error:'请先登录水友账号'}); return true; }
+      if (!checkRateLimit('m:'+member.id, 'liaoliao_receipts', 60, 60000)) {
+        sendJson(res,429,{error:'请稍后再试'}); return true;
+      }
+      try {
+        sendJson(res,200,await readReceipts(db,member.id,url.searchParams.get('before')));
+      } catch(err) {
+        if (!err.receiptStatus) throw err;
+        sendJson(res,err.receiptStatus,{error:err.message});
+      }
+      return true;
+    }
+
+    if (pathname === '/api/member/liaoliao/favorites') {
+      if (!['GET', 'POST'].includes(req.method)) {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return true;
+      }
+      const member = await getMemberFromReq(req);
+      if (!member) {
+        sendJson(res, 401, { error: '请先登录水友账号' });
+        return true;
+      }
+      if (!checkRateLimit('m:' + member.id, 'liaoliao_favorites', 120, 60000)) {
+        sendJson(res, 429, { error: '请稍后再操作' });
+        return true;
+      }
+      try {
+        const favorites = req.method === 'GET'
+          ? await readFavorites(db, member.id)
+          : await updateFavorite(db, member.id, await readJsonBody(req, 2048));
+        sendJson(res, 200, favorites);
+      } catch (err) {
+        if (!err.favoriteStatus) throw err;
+        sendJson(res, err.favoriteStatus, { error: err.message, code: err.favoriteCode });
+      }
+      return true;
+    }
+
     if (pathname === '/api/member/qiaoqiao-pet') {
       res.setHeader('Cache-Control', 'private, no-store');
       if (!['GET', 'POST'].includes(req.method)) {
@@ -5711,6 +5825,46 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       }
     }
 
+    if (pathname === GALLERY_LOOKUP_PATH) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method !== 'POST') { sendJson(res, 405, { error: '仅支持 POST' }); return true; }
+      if (!verifySameOriginPost(req, res, sendJson)) return true;
+      if (!checkRateLimit(ip, 'liaoliao_gallery_lookup', GALLERY_LOOKUP_RATE, 60000)) {
+        sendJson(res, 429, { error: '请稍后再试' });
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req, 4096, { destroyOnLimit: false });
+        sendJson(res, 200, await readGalleryLookup(db, body?.ids));
+      } catch (err) {
+        if (!err.historyStatus) throw err;
+        sendJson(res, err.historyStatus, { error: err.message });
+      }
+      return true;
+    }
+
+    if (pathname === '/api/cosmos/star/liaoliao/history' && req.method === 'GET') {
+      const section = url.searchParams.get('section');
+      if (!checkRateLimit(ip, 'liaoliao_history', 120, 60000)) {
+        sendJson(res, 429, { error: '请稍后再试' });
+        return true;
+      }
+      try {
+        if (url.searchParams.has('ids')) {
+          const result = await checkHistory(db, section, url.searchParams);
+          sendJson(res, 200, result, { 'Cache-Control': 'no-store' });
+          return true;
+        }
+        const page = await readHistory(db, section, Number(url.searchParams.get('before')));
+        if (section === 'gallery') page.items = page.items.map(g => mediaPipeline.attachGalleryVariants(g));
+        sendJson(res, 200, page, { 'Cache-Control':'no-store' });
+      } catch (err) {
+        if (!err.historyStatus) throw err;
+        sendJson(res, err.historyStatus, { error: err.message });
+      }
+      return true;
+    }
+
     const ms = pathname.match(/^\/api\/cosmos\/star\/([a-z0-9_-]+)$/i);
     if (ms && req.method === 'GET') {
       recordSiteVisit(req, ip).catch(() => {});
@@ -5728,6 +5882,36 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       }
       const detail = entry?.detail;
       if (!detail) { sendJson(res, 404, { error: 'star not found' }); return true; }
+      // 投稿记录直达。即便首屏缓存中还有旧条目，也要重查当前公开状态。
+      if (slug === 'liaoliao' && url.searchParams.has('work')) {
+        const work = url.searchParams.get('work'), id = Number(url.searchParams.get('id'));
+        if (!['wall','meme','gallery','clip'].includes(work) || !Number.isSafeInteger(id) || id <= 0) {
+          sendJson(res,400,{error:'作品编号不正确'}); return true;
+        }
+        if (!checkRateLimit(ip,'liaoliao_work',120,60000)) { sendJson(res,429,{error:'请稍后再试'}); return true; }
+        let group = {wall:'notes',meme:'memes',gallery:'gallery',clip:'clips'}[work];
+        let item = work==='clip' ? await db.qGet(detailClipSql+' AND id = ?',slug,id) : await publicTarget(db,group,id);
+        if (!item) { sendJson(res,404,{error:'作品暂未公开'},{'Cache-Control':'no-store'}); return true; }
+        if (work==='gallery') {
+          group = {wallpaper:'wallpapers',fanart:'fanart',sticker:'stickers'}[item.kind];
+          item = mediaPipeline.attachGalleryVariants(item);
+        } else if (work==='clip') item = publicClip(item);
+        const rows = [...detail[group]], i = rows.findIndex(x => Number(x.id)===id);
+        if (i<0) rows.push(item); else rows[i]=item;
+        sendJson(res,200,{...detail,[group]:rows},{'Cache-Control':'no-store'});
+        return true;
+      }
+      // 刚投的旧片可能按原发布日期排在 200 条之外。单次直达只补该站已公开的一条，不改公共缓存。
+      const clipId = Number(url.searchParams.get('clip_id'));
+      if (slug === 'liaoliao' && Number.isSafeInteger(clipId) && clipId > 0 &&
+          detail.clips.length >= 200 && !detail.clips.some(c => Number(c.id) === clipId)) {
+        if (!checkRateLimit(ip, 'liaoliao_work', 120, 60000)) { sendJson(res, 429, { error: '请稍后再试' }); return true; }
+        const clip = await db.qGet(detailClipSql + ' AND id = ?', slug, clipId);
+        if (clip) {
+          sendJson(res, 200, { ...detail, clips: [...detail.clips, publicClip(clip)] }, { 'Cache-Control': 'no-store' });
+          return true;
+        }
+      }
       if (isInteractionStar) {
         const member = await getMemberFromReq(req);
         const [{ interactions, myWallLikes }, contributors] = await Promise.all([
@@ -5751,7 +5935,7 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       return true;
     }
 
-    // 轻量免注册水友投稿（先发后审：内容防线 + IP 封禁校验 + 自动通过上架 + 管理员可随时下架）
+    // 水友投稿默认直接上架。了了分站可按类型开启预审。
     if (pathname === '/api/cosmos/submit/wall' && req.method === 'POST') {
       if (!verifySameOriginPost(req, res, sendJson)) return true;
       const { ipHash, ban } = await checkIpBanned(ip);
@@ -5768,6 +5952,9 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       const memberId = member ? member.id : 0;
       const memberVerified = (member && member.huya_uid) ? 1 : 0;
       const slug = safeStr(body.star_slug, 32).toLowerCase();
+      if (slug==='liaoliao' && body.senderId !== undefined && body.senderId !== memberId) {
+        sendJson(res,409,{error:'账号已切换，请确认署名后再提交'}); return true;
+      }
       const nick = memberVerified === 1
         ? safeStr(member.huya_nick || member.display_name || member.username, 24)
         : safeStr(body.nick, 24);
@@ -5812,12 +5999,14 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         sendJson(res, 429, { error: '刚刚已经发过同样的应援啦，请 60 秒后再试' });
         return true;
       }
+      const status = submissionStatus(slug, 'wall');
       const info = await insertSubmission(db, slug, memberId, 'note', `
         INSERT INTO wall_notes (star_slug, nick, huya_uid, content, pinned, likes, status, ip_hash, member_id, member_verified, created_at)
-        VALUES (?, ?, ?, ?, 0, 0, 'approved', ?, ?, ?, ?) RETURNING id
-      `, slug, nick, huyaUid, content, ipHash, memberId, memberVerified, nowMs);
-      invalidateHomeCache();
-      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, message: '留言已发布，已立刻挂上应援墙！' });
+        VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?) RETURNING id
+      `, slug, nick, huyaUid, content, status, ipHash, memberId, memberVerified, nowMs);
+      if (status === 'approved') invalidateHomeCache();
+      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status, member_verified: memberVerified,
+        message: status === 'pending' ? '来信已收到，审核通过后会出现在应援墙。' : '留言已发布，已立刻挂上应援墙！' });
       return true;
     }
 
@@ -5837,6 +6026,9 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       const memberId = member ? member.id : 0;
       const memberVerified = (member && member.huya_uid) ? 1 : 0;
       const slug = safeStr(body.star_slug, 32).toLowerCase();
+      if (slug==='liaoliao' && body.senderId !== undefined && body.senderId !== memberId) {
+        sendJson(res,409,{error:'账号已切换，请确认署名后再提交'}); return true;
+      }
       const term = safeStr(body.term, 40);
       const meaning = safeStr(body.meaning, 260);
       const category = safeStr(body.category || '弹幕黑话', 20) || '弹幕黑话';
@@ -5848,12 +6040,14 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       if (!term || !meaning) { sendJson(res, 400, { error: '请填写梗名和解释' }); return true; }
       const safeCheck = checkSubmissionSafety([term, meaning, example, authorNick], { allowUrl: false });
       if (!safeCheck.ok) { sendJson(res, 400, { error: safeCheck.error }); return true; }
+      const status = submissionStatus(slug, 'meme');
       const info = await insertSubmission(db, slug, memberId, 'submit', `
         INSERT INTO memes (star_slug, term, meaning, category, example, author_nick, status, ip_hash, member_id, member_verified, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?) RETURNING id
-      `, slug, term, meaning, category, example, authorNick, ipHash, memberId, memberVerified, Date.now());
-      invalidateHomeCache();
-      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, message: '新梗已发布，已立刻收录到梗百科！' });
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+      `, slug, term, meaning, category, example, authorNick, status, ipHash, memberId, memberVerified, Date.now());
+      if (status === 'approved') invalidateHomeCache();
+      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status, member_verified: memberVerified,
+        message: status === 'pending' ? '投稿已收到，等待审核。' : slug === 'liaoliao' ? '故事已收录。' : '新梗已发布，已立刻收录到梗百科！' });
       return true;
     }
 
@@ -5869,7 +6063,10 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       const memberId = member ? member.id : 0;
       const memberVerified = (member && member.huya_uid) ? 1 : 0;
       const slug = safeStr(body.star_slug, 32).toLowerCase();
-      const title = safeStr(body.title, 80);
+      if (slug==='liaoliao' && body.senderId !== undefined && body.senderId !== memberId) {
+        sendJson(res,409,{error:'账号已切换，请确认署名后再提交'}); return true;
+      }
+      let title = safeStr(body.title, 80);
       const clipUrl = safeHttpUrl(body.url);
       let duration = safeStr(body.duration, 16);
       const tags = safeStr(body.tags, 60);
@@ -5877,18 +6074,25 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         ? safeStr(member.huya_nick || member.display_name || member.username, 24)
         : (safeStr(body.author_nick || '匿名水友', 24) || '匿名水友');
       if (!STAR_BY_SLUG.has(slug)) { sendJson(res, 400, { error: '无效的主播星球' }); return true; }
-      if (!title || !clipUrl) { sendJson(res, 400, { error: '请填写切片标题与有效的 B站/抖音/虎牙 链接' }); return true; }
+      const quick = slug === 'liaoliao';
+      if (!clipUrl || (quick ? !URL.canParse(clipUrl) : !title)) {
+        sendJson(res, 400, { error: quick ? '请填写有效的视频链接' : '请填写切片标题与有效的 B站/抖音/虎牙 链接' });
+        return true;
+      }
       const safeCheck = checkSubmissionSafety([title, tags, authorNick], { allowUrl: true });
       if (!safeCheck.ok) { sendJson(res, 400, { error: safeCheck.error }); return true; }
 
-      const bvid = extractBvidFromUrl(clipUrl);
-      const dupRow = bvid
-        ? await db.qGet("SELECT id FROM clips WHERE star_slug = ? AND bvid = ? AND status != 'rejected' LIMIT 1", slug, bvid)
-        : await db.qGet("SELECT id FROM clips WHERE star_slug = ? AND url = ? AND status != 'rejected' LIMIT 1", slug, clipUrl);
-      if (dupRow) {
-        sendJson(res, 409, { error: '该切片已经收录过啦，无需重复投稿' });
+      const helper = quick ? await import('./liaoliao-clip-link.mjs') : null;
+      const link = helper?.clipLink(clipUrl);
+      const bvid = link?.bvid ?? extractBvidFromUrl(clipUrl);
+      const existingClip = conn => bvid
+        ? conn.qGet("SELECT id FROM clips WHERE star_slug = ? AND bvid = ? AND status != 'rejected' LIMIT 1", slug, bvid)
+        : conn.qGet("SELECT id FROM clips WHERE star_slug = ? AND url = ? AND status != 'rejected' LIMIT 1", slug, clipUrl);
+      const duplicate = () => {
+        sendJson(res, 409, { error: '该切片已有投稿，无需重复提交' });
         return true;
-      }
+      };
+      if (await existingClip(db)) return duplicate();
 
       // 切片独立分级限流：游客 IP 6次/10分；普通登录会员 20次/10分；已绑定虎牙认证会员 40次/10分
       const rlKey = memberId > 0 ? `m:${memberId}` : ip;
@@ -5912,24 +6116,40 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       let playCount = 0;
       let pubTs = 0;
       let description = '';
-      if (bvid && !coverUrl) {
-        const brief = await biliEngine.fetchVideoBrief(bvid);
+      if (bvid && (!coverUrl || (quick && (!title || !duration)))) {
+        const brief = quick ? await helper.briefForClip(biliEngine, bvid) : await biliEngine.fetchVideoBrief(bvid);
         if (brief) {
-          if (brief.cover_url) coverUrl = brief.cover_url;
+          if (!title) {
+            const candidate = safeStr(brief.title, 80);
+            if (checkSubmissionSafety([candidate]).ok) title = candidate;
+          }
+          if (!coverUrl && brief.cover_url) coverUrl = brief.cover_url;
           if (!duration && brief.duration) duration = brief.duration;
           if (brief.play_count > 0) playCount = brief.play_count;
           if (brief.pub_ts > 0) pubTs = brief.pub_ts;
-          if (brief.description) description = brief.description;
+          if (brief.description && (!quick || checkSubmissionSafety([brief.description], { allowUrl: true }).ok)) description = brief.description;
         }
       }
-      const platform = safeStr(body.platform, 20) || detectPlatform(clipUrl);
-      const info = await insertSubmission(db, slug, memberId, 'submit', `
+      if (!title) title = link.title;
+      const platform = link?.platform || safeStr(body.platform, 20) || detectPlatform(clipUrl);
+      const status = submissionStatus(slug, 'clip');
+      const saveClip = conn => insertSubmission(conn, slug, memberId, 'submit', `
         INSERT INTO clips (star_slug, title, platform, url, cover_url, duration, tags, featured, author_nick, status, bvid, description, play_count, pub_ts, source, ip_hash, member_id, member_verified, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'approved', ?, ?, ?, ?, 'manual', ?, ?, ?, ?) RETURNING id
-      `, slug, title, platform, clipUrl, coverUrl, duration, tags, authorNick, bvid, description, playCount, pubTs, ipHash, memberId, memberVerified, Date.now());
-      invalidateHomeCache();
-      notifyDigestChange();
-      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, bvid, message: '名场面切片已发布，已立刻上架！' });
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?) RETURNING id
+      `, slug, title, platform, clipUrl, coverUrl, duration, tags, authorNick, status, bvid, description, playCount, pubTs, ipHash, memberId, memberVerified, Date.now());
+      // 外部元数据读取完成后才锁同一来源。等上一笔事务结束，再查一次已收稿件。
+      const info = quick ? await db.withTx(async tx => {
+        await tx.qGet('SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))', 'liaoliao:clip', bvid || clipUrl);
+        if (await existingClip(tx)) return null;
+        return saveClip(tx);
+      }) : await saveClip(db);
+      if (!info) return duplicate();
+      if (status === 'approved') {
+        invalidateHomeCache();
+        notifyDigestChange();
+      }
+      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status, member_verified: memberVerified, bvid,
+        message: status === 'pending' ? '投稿已收到，等待审核。' : '名场面切片已发布，已立刻上架！' });
       return true;
     }
 
@@ -5949,6 +6169,9 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
       const memberId = member ? member.id : 0;
       const memberVerified = (member && member.huya_uid) ? 1 : 0;
       const slug = safeStr(body.star_slug, 32).toLowerCase();
+      if (slug==='liaoliao' && body.senderId !== undefined && body.senderId !== memberId) {
+        sendJson(res,409,{error:'账号已切换，请确认署名后再提交'}); return true;
+      }
       const kindRaw = safeStr(body.kind, 20);
       const kind = ['wallpaper', 'sticker', 'fanart'].includes(kindRaw) ? kindRaw : 'wallpaper';
       const title = safeStr(body.title, 60);
@@ -5972,12 +6195,14 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         imageUrl = safeImageUrl(body.image_url);
       }
       if (!imageUrl) { sendJson(res, 400, { error: '请上传图片文件' }); return true; }
+      const status = submissionStatus(slug, kind);
       const info = await insertSubmission(db, slug, memberId, 'submit', `
         INSERT INTO gallery_items (star_slug, kind, title, image_url, aspect, tags, author_nick, source_url, status, ip_hash, member_id, member_verified, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?) RETURNING id
-      `, slug, kind, title, imageUrl, aspect, tags, authorNick, sourceUrl, ipHash, memberId, memberVerified, Date.now());
-      invalidateHomeCache();
-      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status: 'approved', member_verified: memberVerified, message: '图片投稿成功，已立刻公开展示！' });
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+      `, slug, kind, title, imageUrl, aspect, tags, authorNick, sourceUrl, status, ipHash, memberId, memberVerified, Date.now());
+      if (status === 'approved') invalidateHomeCache();
+      sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid), status, member_verified: memberVerified,
+        message: status === 'pending' ? '投稿已收到，等待审核。' : '图片投稿成功，已立刻公开展示！' });
       return true;
     }
 
@@ -6323,12 +6548,9 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
     // 投稿巡检与收件箱（支持待审核历史稿件 + 最新自动上架巡检流 + 已下架恢复；分批查询 + SQL 聚合避免全表拉取）
     if (pathname === '/api/admin/pending' && req.method === 'GET') {
       const filt = (rows) => rows.filter((r) => canManageStar(admin, r.star_slug));
-      const [pNotes, pMemes, pClips, pGal] = await Promise.all([
-        db.qAll("SELECT * FROM wall_notes WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
-        db.qAll("SELECT * FROM memes WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
-        db.qAll("SELECT * FROM clips WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
-        db.qAll("SELECT * FROM gallery_items WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100"),
-      ]);
+      const countOnly = url.searchParams.get('count') === '1';
+      const pending = await pendingSubmissions(admin, countOnly);
+      if (countOnly) { sendJson(res, 200, pending); return true; }
       const [rNotes, rGal, rMemes, rClips] = await Promise.all([
         db.qAll("SELECT * FROM wall_notes WHERE status = 'approved' ORDER BY created_at DESC LIMIT 40"),
         db.qAll("SELECT * FROM gallery_items WHERE status = 'approved' ORDER BY created_at DESC LIMIT 40"),
@@ -6347,10 +6569,6 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         db.qAll("SELECT star_slug, COUNT(*)::int AS c FROM clips WHERE status = 'approved' GROUP BY star_slug"),
         db.qAll("SELECT star_slug, COUNT(*)::int AS c FROM gallery_items WHERE status = 'approved' GROUP BY star_slug"),
       ]);
-      const notes = filt(pNotes);
-      const memes = filt(pMemes);
-      const clips = filt(pClips);
-      const gallery = filt(pGal);
       const tagType = (rows, t) => rows.map((r) => ({ ...r, _type: t }));
       const recent = [
         ...tagType(filt(rNotes), 'wall'),
@@ -6378,10 +6596,9 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         getBiliSyncMeta(),
       ]);
       sendJson(res, 200, {
-        total: notes.length + memes.length + clips.length + gallery.length,
+        ...pending,
         approved_total: approvedCount,
         takedown_total: takedowns.length,
-        notes, memes, clips, gallery,
         recent,
         takedowns,
         active_bans: activeBans,
@@ -7403,7 +7620,8 @@ export async function createCosmosService({ db, dataDir, log, getLiveOverviewTod
         const clipUrl = safeClipUrl(body.url);
         let duration = safeStr(body.duration, 16);
         const tags = safeStr(body.tags, 60);
-        const featured = body.featured ? 1 : 0;
+        // 管理台的普通和精选选项分别是字符串 "0" 和 "1"。
+        const featured = [true, 1, '1', 'true'].includes(body.featured) ? 1 : 0;
         if (!title || !clipUrl) { sendJson(res, 400, { error: '请填写切片标题与有效链接' }); return true; }
         const bvid = extractBvidFromUrl(clipUrl);
         if (bvid) {

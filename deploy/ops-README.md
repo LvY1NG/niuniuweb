@@ -95,6 +95,14 @@ docker compose restart collector
 3. 脚本计算采集器运行时文件（`collector.mjs`、`db.mjs`、`jce.mjs`、`rollup.mjs`、`runtime.mjs`、`config-loader.mjs`、`package-lock.json`）的确定性 SHA-256 哈希写入镜像标签 `org.nncm.collector-hash`。从目标镜像提取预压缩静态快照到 `releases/` 后，若当前 `collector` 已处于 `running healthy` 且哈希一致则直接跳过重启（零采集断流；需强制重启可设 `NNCM_FORCE_COLLECTOR_RESTART=1`）；仅在哈希变化或未就绪时先重建 `collector` 并等待健康（最长约 150 秒；失败时保留原 API、Jobs 与 Caddy 不动）。随后重建 `api` 与 `jobs` 并等待 `api` 健康（最长约 90 秒）。
 4. API 健康后立即原子切换 `/opt/niuniu/releases/current` 软链；若 `caddy` 已运行且挂载了 `/srv/releases` 与 `/run/nncm-edge-cache`，脚本先比对容器内挂载的 `/etc/caddy/Caddyfile` 与宿主机 `deploy/Caddyfile` 哈希（`caddy_caddyfile_matches`）：内容一致时原地执行 `caddy reload`（零 H2/H3 断连），若因 `rsync` 替换宿主机单文件导致 inode 漂移或内容不一致则自动执行 `--force-recreate caddy` 重新绑定最新 `Caddyfile`（首次从旧版升级或需强制重建时亦可设 `NNCM_FORCE_CADDY_RECREATE=1`）。随后执行 `check-release.mjs` 验收采集器心跳与写库证据（最长约 150 秒），通过后原子写回 `.env` 的 `TAG`、`NNCM_STATIC_ROOT` 与 `NNCM_RELEASES_DIR`。注：PostgreSQL 参数更新需按维护窗口单独重建 `postgres`，`deploy.sh` 永不重启数据库。
 
+## 了了投稿预审与回退
+
+1. 首次升级前核对[建表、索引及回退顺序](../docs/changes/2026-12-28-liaoliao-c-plus.md)。由一个实例先完成初始化，确认收藏表、七个索引和现有业务读写正常后，再启动其他实例。镜像使用多阶段构建，运行阶段需要六个了了服务模块及打包后的 `stars/liaoliao/collection98.js`。检查静态清单没有 clip-link、detail-reels 或团队资料。
+2. `LIAOLIAO_REVIEW_TYPES` 仅影响了了水友新稿。未设置或留空会直接公开。`all` 全部待审。可用逗号或空格组合 wall、meme、clip、gallery，gallery 包括 wallpaper、fanart、sticker，也可单独列出这三项。非空值中有未知项时全部待审，API 启动告警 `LIAOLIAO_REVIEW_INVALID`。旧稿状态、其他站、后台录入、自动同步和小课堂不受该配置影响。
+3. 发布负责人先确认审核策略。新 API 兼容旧请求，先验证接口，再切换前端快照，核实旧标签页的成功提示后再启用预审。修改受控环境配置后按发布流程重建 api 容器，单纯重启不会加载新的 Compose 环境。核对游客和会员各投一条测试稿、管理员角标、通过、下架、恢复、跨端刷新与切号隔离。仅在测试环境操作。
+4. 审核控制公开列表、收藏及详情。已知上传地址、下载副本、浏览器缓存可能仍可访问。若要求原文件保密，需要另行验证存储访问控制。四个旧图路径保留给已打开的页面，新图使用 `-cplus` 文件名。检查无痕和已有缓存的页面、旧照片收藏键及海报。
+5. 异常时先限制新稿写入，保存待审列表与数据备份，按下节回切兼容的静态快照和 API。保留收藏表、索引和待审稿，确认旧客户端及旧版直发策略能否接受后再恢复写入。恢复后检查授权、列表、日志、采集延迟及收藏条数。禁止把清空配置作为暂停投稿的手段。
+
 ## 回滚
 
 执行 `bash deploy.sh --rollback <旧标签>`。脚本要求本地已有目标镜像，禁止构建和拉取，复用同样的应用检查和静态资源切换。镜像缺失时在启动容器前退出。回滚后核对实际应用镜像 ID、Caddy 文件及访问情况，确认采集恢复。数据库、上传数据、Caddyfile 和环境变量中的其他配置不会自动回退。

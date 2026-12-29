@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | 会员 | `member_users`、`member_sessions`、`member_huya_codes` | 服务端会话决定身份，绑定码、会话和密码资料不公开；`member_users.home_star_slug` 记录可选主星星球（默认 `''`），居民编号 `NN-xxxxxx` 由 `id` 确定性派生 |
 | 管理与审计 | `admin_users`、`admin_sessions`、`audit_logs`、`banned_ips`、`hidden_uids` | 与会员权限分离，检查站点授权、封禁及隐私策略 |
+| 了了收藏（候选） | `liaoliao_favorites` | 会员关联站内写真键或公开图库作品，见[收藏与索引迁移](changes/2026-12-28-liaoliao-c-plus.md) |
 | 主播与投稿 | `star_profiles`、`wall_notes`、`memes`、`clips`、`gallery_items`、`bili_blocked`、`bili_watch_ups`、`daily_songs` | 使用站点标识和已有状态机制，公共查询必须遵守审核结果；`bili_watch_ups` 仅由总站长配置定点 B 站 UP 主白名单，`clips.up_mid` 标记定点采集来源 |
 | 社区互动 | `star_checkins`、`star_clip_likes`、`star_votes`、`qiaoqiao_pets`、`qiaoqiao_ballots`、`xiaowei_saves` | 分清会员、站点、周期及重复提交的业务键 |
 | 鲤鱼炫鱼塘天气 | `liyuxuan_weather_consents` | 仅记录开启同步的会员编号，关闭时删除，注销会员时级联删除 |
@@ -36,6 +37,7 @@
 
 | 变更记录 | 影响对象 | 状态与实现 PR |
 | --- | --- | --- |
+| [2026-12-28 了了 C+](changes/2026-12-28-liaoliao-c-plus.md) | 收藏表、三个公开历史索引、四个待审索引和投稿状态策略 | 拟议，团队本地集成 |
 | 本次仅建立索引与流程 | 无结构或数据变化 | 无迁移 |
 | [2026-12-22 第二波热路径索引](changes/2026-12-22-wave2-hot-indexes.md) | `member_wallets`、`member_wallet_transactions`、`wall_notes`、`clips`、`gallery_items`、`memes` 新增 6 个轻量索引 | 拟议（`fix/reaudit-wave2-p1-hardening`） |
 | [2026-12-22 定点 UP 主采集与后台 V2](changes/2026-12-22-bili-watch-ups-and-admin-v2.md) | 新增 `bili_watch_ups` 表、`clips.up_mid` 列与 3 个轻量索引；已执行幂等回填 `backfill-clip-bvid.mjs` | 已执行（`main` `55fad22` / 镜像 `v20261222-admin-bili-55fad22`） |

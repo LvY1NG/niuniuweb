@@ -81,7 +81,9 @@
     logsPagination: { page: 1, limit: 40, total: 0, total_pages: 1 },
   };
 
-  var reqSeq = { content: 0, star: 0, bili: 0, guides: 0, songs: 0, examReports: 0, members: 0, logs: 0 };
+  var reqSeq = { overview: 0, content: 0, star: 0, bili: 0, guides: 0, songs: 0, examReports: 0, members: 0, logs: 0 };
+  var moderating = new Set();
+  var batchBusy = false;
 
   function esc(s) {
     return String(s == null ? '' : s)
@@ -113,10 +115,22 @@
   var toastTimer = null;
   function toast(msg) {
     if (!toastEl) return;
+    // 单条审核后可能仍有勾选，提示让开底部批量操作栏。
+    var bar = document.querySelector('.a-batch-bar');
+    toastEl.style.bottom = bar ? 'max(' + (bar.offsetHeight + 24) + 'px, env(safe-area-inset-bottom))' : '';
     toastEl.textContent = String(msg || '');
     toastEl.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { toastEl.hidden = true; }, 3200);
+  }
+
+  // 通知同源的了了页面重查公开接口，不传递稿件、账号、审核结论等内容。
+  function signalLiaoliao() {
+    try {
+      var channel = new BroadcastChannel('liaoliao-public-refresh');
+      channel.postMessage('refresh');
+      channel.close();
+    } catch (_) { /* 页面切回前台时也会重查 */ }
   }
 
   function isSuperAdmin() {
@@ -240,11 +254,15 @@
   }
 
   // ---------- 数据加载 ----------
-  async function loadOverview() {
-    state.pending = await api('/api/admin/pending');
+  async function loadOverview(countOnly) {
+    var seq = ++reqSeq.overview;
+    var pending = await api('/api/admin/pending' + (countOnly ? '?count=1' : ''));
+    if (seq !== reqSeq.overview) return;
+    if (countOnly) state.pending.total = pending.total;
+    else state.pending = pending;
   }
 
-  async function loadContent(resetSelected) {
+  async function loadContent(resetSelected, refreshPending) {
     var seq = ++reqSeq.content;
     var C = state.content;
     C.loading = true;
@@ -259,8 +277,12 @@
         '&q=' + encodeURIComponent(C.q || '') +
         '&page=' + encodeURIComponent(C.page) +
         '&limit=' + encodeURIComponent(C.limit);
-      var data = await api('/api/admin/content?' + qs);
+      var results = await Promise.all([
+        api('/api/admin/content?' + qs),
+        refreshPending && loadOverview(true).catch(function () { toast('待审核数量暂时未更新'); }),
+      ]);
       if (seq !== reqSeq.content) return;
+      var data = results[0];
       C.items = Array.isArray(data.items) ? data.items : [];
       C.pagination = data.pagination || { page: C.page, limit: C.limit, total: 0, total_pages: 1 };
       C.counts = data.counts || { clip: 0, wall: 0, gallery: 0, meme: 0, total: 0 };
@@ -509,6 +531,10 @@
         '</div>';
     }
 
+    var category = t === 'meme' ? it.category : (t === 'clip' ? it.tags : '');
+    if (Array.isArray(category)) category = category.filter(Boolean).join('、');
+    if (category) bodyHtml += '<div class="a-item-sub">分类 · ' + esc(category) + '</div>';
+
     var acts = '';
     if (it.status === 'rejected') {
       acts += '<button type="button" class="a-btn a-btn-ok a-btn-sm" data-mod="' + t + '|' + it.id + '|approve">恢复上架</button>';
@@ -518,7 +544,12 @@
         '<button type="button" class="a-btn a-btn-danger a-btn-sm" data-mod="' + t + '|' + it.id + '|reject">驳回</button>';
       if (isSuper) acts += '<button type="button" class="a-btn a-btn-soft a-btn-sm" data-mod="' + t + '|' + it.id + '|delete">彻底删除</button>';
     } else {
-      acts += '<a class="a-btn a-btn-soft a-btn-sm" href="/star/' + encodeURIComponent(it.star_slug) + (hashMap[t] || '') + '" target="_blank" rel="noopener noreferrer">前台 ↗</a>';
+      var anchor = hashMap[t] || '';
+      if (it.star_slug === 'liaoliao' && anchor && /^[1-9]\d*$/.test(it.id)) {
+        var kind = t === 'gallery' && it.kind === 'sticker' ? 'sticker' : t;
+        anchor += '?new=' + encodeURIComponent(kind) + '&id=' + it.id;
+      }
+      acts += '<a class="a-btn a-btn-soft a-btn-sm" href="/star/' + encodeURIComponent(it.star_slug) + anchor + '" target="_blank" rel="noopener noreferrer">前台 ↗</a>';
       if (t === 'clip') {
         acts += '<button type="button" class="a-btn a-btn-soft a-btn-sm" data-mod="clip|' + it.id + '|' + (it.featured ? 'unfeature' : 'feature') + '">' + (it.featured ? '取消精选' : '设精选') + '</button>';
       } else if (t === 'wall') {
@@ -538,7 +569,7 @@
       ? '<input type="checkbox" class="a-item-chk" data-sel-item="' + esc(chkKey) + '"' + (state.content.selected[chkKey] ? ' checked' : '') + ' aria-label="选择此条内容">'
       : '';
 
-    return '<div class="a-item">' + chkHtml + thumbHtml +
+    return '<div class="a-item"' + (it.star_slug === 'liaoliao' ? ' data-ll-entry' : '') + '>' + chkHtml + thumbHtml +
       '<div class="a-item-main">' +
         '<div class="a-item-head">' + chips + '<span>' + author + ' · ' + fmtTime(it.created_at) + '</span></div>' +
         bodyHtml +
@@ -579,7 +610,8 @@
       .concat((P.gallery || []).map(function (x) { return Object.assign({}, x, { _type: 'gallery' }); }))
       .concat((P.memes || []).map(function (x) { return Object.assign({}, x, { _type: 'meme' }); }));
     if (pendingAll.length) {
-      html += '<div class="a-card"><h2>待审核内容 <span>' + pendingAll.length + ' 条</span></h2><div class="a-list">' +
+      var pendingLabel = P.total > pendingAll.length ? '显示 ' + pendingAll.length + ' 条，共 ' + P.total + ' 条' : pendingAll.length + ' 条';
+      html += '<div class="a-card"><h2>待审核内容 <span>' + pendingLabel + '</span></h2><div class="a-list">' +
         pendingAll.map(function (it) { return renderContentRow(it, { selectable: false }); }).join('') +
       '</div></div>';
     }
@@ -612,13 +644,24 @@
   }
 
   // ---------- 2. 全站内容管理（真实分页 + 批量操作） ----------
+  // 翻页和检索原本就重置勾选。显示数量与提交范围都以当前页的实际记录为准。
+  function selectedContentRows() {
+    var C = state.content;
+    if (C.loading) return [];
+    return C.items.filter(function (it) {
+      return C.selected[it._type + '|' + it.id] &&
+        (C.status === 'all' || C.status === it.status) &&
+        (C.star === 'all' || C.star === it.star_slug);
+    });
+  }
+
   function renderContentTab() {
     var C = state.content;
     var isSuper = isSuperAdmin();
     var pg = C.pagination || { page: 1, limit: 30, total: 0, total_pages: 1 };
     var cnt = C.counts || { clip: 0, wall: 0, gallery: 0, meme: 0, total: 0 };
-    var selKeys = Object.keys(C.selected).filter(function (k) { return C.selected[k]; });
-    var allChecked = C.items.length > 0 && C.items.every(function (it) { return C.selected[it._type + '|' + it.id]; });
+    var selectedCount = selectedContentRows().length;
+    var allChecked = selectedCount > 0 && selectedCount === C.items.length;
 
     var createCardHtml = '';
     if (C.showCreate) {
@@ -634,7 +677,10 @@
             '<div class="a-field"><label>时长（选填）</label><input class="a-inp" name="duration" maxlength="16" placeholder="01:45"></div>' +
             '<div class="a-field"><label>是否精选置顶</label><select class="a-sel" name="featured"><option value="0">普通</option><option value="1">精选必看</option></select></div>' +
             '<div class="a-field"><label>自定义封面（选填 ≤ 8MB）</label><input class="a-inp" name="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></div>' +
-          '</div>';
+          '</div>' +
+          '<div class="a-field" id="qcLiaoliaoTopic"' + (targetStar === 'liaoliao' ? '' : ' hidden') + '><label for="qcClipTag">分类（选填）</label>' +
+            '<select id="qcClipTag" class="a-sel" name="tags"' + (targetStar === 'liaoliao' ? '' : ' disabled') + '>' +
+              '<option value="">其他</option><option>户外</option><option>清唱</option><option>日常</option><option>初见</option></select></div>';
       } else if (C.createKind === 'gallery') {
         kindFields =
           '<div class="a-grid-3">' +
@@ -714,7 +760,7 @@
           ? '<div class="a-banner is-ok"><div>正在按 UP 主 UID <b>' + esc(C.up_mid) + '</b> 筛选已入库切片</div><button type="button" class="a-btn a-btn-soft a-btn-sm" id="btnClearUpMid">清除 UP 筛选</button></div>'
           : '') +
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0 10px;border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)">' +
-          '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chkSelectAllPage"' + (allChecked ? ' checked' : '') + '> 全选本页（' + C.items.length + ' 条）</label>' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chkSelectAllPage"' + (C.loading ? ' disabled' : '') + (allChecked ? ' checked' : '') + '> 全选本页（' + C.items.length + ' 条）</label>' +
           '<span>第 ' + pg.page + ' / ' + pg.total_pages + ' 页 · 共 ' + pg.total + ' 条</span>' +
         '</div>' +
         (C.loading
@@ -731,9 +777,9 @@
         '</div>' +
       '</div>';
 
-    var batchBar = selKeys.length
+    var batchBar = selectedCount
       ? '<div class="a-batch-bar">' +
-          '<span>已选中 <b>' + selKeys.length + '</b> 条内容</span>' +
+          '<span>已选中 <b>' + selectedCount + '</b> 条内容</span>' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
             '<button type="button" class="a-btn a-btn-soft a-btn-sm" id="btnClearSel">取消全选</button>' +
             (C.status === 'rejected' || C.status === 'pending'
@@ -1545,7 +1591,14 @@
     }
     var qcStarSel = document.getElementById('qcStarSel');
     if (qcStarSel) {
-      qcStarSel.onchange = function () { state.content.createStar = qcStarSel.value; };
+      qcStarSel.onchange = function () {
+        state.content.createStar = qcStarSel.value;
+        var topic = document.getElementById('qcLiaoliaoTopic');
+        if (topic) {
+          topic.hidden = qcStarSel.value !== 'liaoliao';
+          topic.querySelector('select').disabled = topic.hidden;
+        }
+      };
     }
     var qcf = document.getElementById('quickCreateForm');
     if (qcf) {
@@ -1567,6 +1620,7 @@
           await api('/api/admin/star/' + encodeURIComponent(slug) + '/' + routeMap[kind], {
             method: 'POST', body: JSON.stringify(payload),
           });
+          if (slug === 'liaoliao') signalLiaoliao();
           toast('发布成功，已立即上架');
           state.content.showCreate = false;
           await loadContent(true);
@@ -2093,32 +2147,43 @@
       if (mod) {
         var parts = mod.getAttribute('data-mod').split('|');
         var type = parts[0], id = Number(parts[1]), action = parts[2];
+        var modKey = type + '|' + id;
+        if (batchBusy || moderating.has(modKey)) return;
         if (action === 'delete' && !confirm('确定彻底物理删除这条内容吗？删除后无法恢复（带 BV 号的切片将自动加入屏蔽名单）。')) return;
         if (action === 'ban_ip_24h' && !confirm('确定下架此内容并全站封禁来源 IP 24 小时？')) return;
+        moderating.add(modKey);
         try {
           await api('/api/admin/moderate', { method: 'POST', body: JSON.stringify({ type: type, id: id, action: action }) });
+          if (mod.closest('[data-ll-entry]')) signalLiaoliao();
           toast('操作已完成');
-          if (state.tab === 'content') await loadContent(false);
+          // 单独驳回或通过后，不能把消失的记录带进下一批。其他勾选保留。
+          delete state.content.selected[modKey];
+          if (state.tab === 'content') await loadContent(false, ['approve', 'reject', 'delete', 'takedown', 'ban_ip_24h'].includes(action));
           else { await loadOverview(); renderApp(); }
         } catch (err) { toast(err.message); }
+        finally { moderating.delete(modKey); }
         return;
       }
 
       // 批量操作
       var batch = el.closest('[data-batch]');
       if (batch) {
+        if (batchBusy) return;
+        if (moderating.size) { toast('正在更新审核结果，请稍后再试'); return; }
         var bAct = batch.getAttribute('data-batch');
-        var items = Object.keys(state.content.selected)
-          .filter(function (k) { return state.content.selected[k]; })
-          .map(function (k) { var p = k.split('|'); return { type: p[0], id: Number(p[1]) }; });
+        var picked = selectedContentRows();
+        var items = picked.map(function (it) { return { type: it._type, id: Number(it.id) }; });
         if (!items.length) return;
         var label = bAct === 'delete' ? '彻底物理删除' : (bAct === 'takedown' ? '下架移入回收站' : '恢复上架');
         if (!confirm('确认对已选中的 ' + items.length + ' 条内容执行「' + label + '」吗？')) return;
+        batchBusy = true;
         try {
           var bRes = await api('/api/admin/content/batch', { method: 'POST', body: JSON.stringify({ action: bAct, items: items }) });
+          if (picked.some(function (it) { return it.star_slug === 'liaoliao'; })) signalLiaoliao();
           toast('批量操作完成，共处理 ' + (bRes.affected || 0) + ' 条');
-          await loadContent(true);
+          await loadContent(true, true);
         } catch (err) { toast(err.message); }
+        finally { batchBusy = false; }
         return;
       }
 

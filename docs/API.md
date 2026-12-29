@@ -73,6 +73,7 @@ window.addEventListener('nn-member-change', event => {
 | 小唯会员云存档 | `GET/POST /api/member/xiaowei-save`，见[小唯会员云存档](#小唯会员云存档) |
 | 乔乔每日一考 | `GET /api/member/quiz-question`、`POST /api/member/quiz-question/answer`、`GET /api/member/quiz-leaderboard`，详见下节。不要混用已废弃的 `/api/member/daily-quiz/*` |
 | 乔乔 ihu考试 | `POST /api/member/quiz-test/start`、`POST /api/member/quiz-test/answer`、`POST /api/member/quiz-test/end`、`GET /api/member/quiz-test/leaderboard`，仅登录会员可答、服务端私有题库出题与判题，详见下节 |
+| 了了分站 | [公开历史与作品直达、本人收藏和投稿回执、预审策略](#了了分站) |
 | 了了小课堂 | `GET/POST /api/liaoliao/guides`，见 [liaoliao-guides.mjs](../liaoliao-guides.mjs)。支持草稿、送审与审核发布流 |
 | 凯文互动与贡献榜 | `GET /api/cosmos/star/kevin` 返回 `interactions`、`contributors`（`boards` 与登录本人 `me`）及登录态 `notes[].liked`；写接口为 `POST /api/cosmos/star/kevin/{checkin,clip-like,vote}` 与 `POST /api/cosmos/wall/<id>/like`，见[凯文站水友贡献与留言去重](#凯文站水友贡献与留言去重) |
 | 鲤鱼炫每日一曲 | `GET /api/cosmos/star/liyuxuan/songs` 与管理员接口 `/api/admin/star/liyuxuan/songs` |
@@ -179,3 +180,25 @@ window.addEventListener('nn-member-change', event => {
 - `POST /api/member/shop/redeem`：若 `item_id` 对应 `obtain_type !== 'shop'`（考试勋章），直接返回 `400` 拒绝兑换，不进入钱包事务、不扣牛币。
 - `POST /api/member/shop/equip`：支持佩戴或卸下已拥有的考试纪念勋章（未解锁返回 404），沿用同类互斥与 `invalidatePrivacyState({ cosmeticsOnly: true, clearHome: true })`。
 - 回归见 `tests/resident-identity.test.mjs`。
+
+## 了了分站
+
+站点入口 `/star/liaoliao` 使用总站会话、同源写入校验、上传、封禁、内容检查及后台审核。会员接口使用 `private, no-store`，游客访问返回 401，管理员会话不能代替会员。身份由服务端决定，前端传入的编号仅用于检测切号。访问频率超限返回 429。
+
+### 公开接口
+
+| 方法与路径 | 行为及边界 |
+| --- | --- |
+| GET `/api/cosmos/star/liaoliao` | 保留原详情字段，增加 `history`。`notes` 和 `memes` 各最多 100 条，`gallery` 三类共 120 条。对应游标是末项编号或 null。切片先取原排序前 200 条，满页时可追加缺失的精选和最近收录，编号去重，`clips_total` 表示实际公开总数。 |
+| GET `/api/cosmos/star/liaoliao?work=gallery&id=123` | `work` 可选 wall、meme、clip、gallery。按本站当前公开状态重查，图片含表情包。缺失或已撤下返回 404，编号错误返回 400。旧入口 `?clip_id=123` 在满页时尝试补回公开旧片，未命中仍可返回普通详情。定向补入使用 no-store，不能写回匿名快照。定向查库每 IP 每分钟 120 次。 |
+| GET `/api/cosmos/star/liaoliao/history?section=notes&before=123` | 栏目限 notes、memes、gallery。每次最多 24 条，返回 `{items,next}`。排序沿用首屏，按完整排序键定位，锚点不在结果内。锚点失效返回 409 并重读详情。公开留言按会员隐私设置过滤装扮。 |
+| GET `/api/cosmos/star/liaoliao/history?section=notes&ids=21,20` | 与 before 互斥，一次 1 至 100 个十进制正安全整数。返回 `{ids}`，按输入顺序去重，仅包含仍公开的本站编号。两种历史请求共用每 IP 每分钟 120 次的限制，参数错误返回 400，成功不缓存。 |
+| POST `/api/cosmos/star/liaoliao/gallery/lookup` | 同源请求，正文 `{ids:[123]}`，最多 4096 字节、100 个正整数，每 IP 每分钟 60 次。返回 `{gallery}`，只选公开壁纸和同人图，忽略失效项。参数错误返回 400，跨站返回 403。 |
+
+### 本人数据与审核
+
+- GET / POST `/api/member/liaoliao/favorites` 每会员每分钟共 120 次。读取返回 `{memberId,items,gallery}`，写入限 2048 字节，传 `{memberId,item,active}`。item 取 `photo:稳定键` 或 `gallery:正整数`，active 为布尔值。重复操作幂等。无效参数返回 400，不可用作品返回 404，切号或新增超过 500 个可见收藏返回 409，满额附带 `code=limit`。下架隐藏，恢复时保留原收藏，即使暂时超过上限也不裁剪。
+- GET `/api/member/liaoliao/receipts?before=…` 每会员每分钟 60 次。首次省略 before，以后传返回的 next。每次最多 10 项，返回 `{memberId,items,next}`。每项仅含 id、type、kind、title 摘要、status、created_at。只读本人在本站的四类投稿。游标与会员绑定，非法或跨账号游标返回 400。切号时清空私有视图，丢弃旧请求。
+- POST `/api/cosmos/submit/{wall,meme,clip,gallery}` 沿用原有字段、限流和校验。了了可传 senderId，游客为 0，和当前会话不符返回 409。相同 BV 或非 BV 相同网址的待审或公开切片重复提交返回 409。201 返回 id、status 和提示。approved 可公开定位，pending 仅表示收稿，rejected 不在公开列表。旧客户端仍可省略 senderId，启用预审前先更新依赖成功即展示的界面。
+- GET `/api/admin/pending?count=1` 仅返回授权站点的待审总数 total。省略 count 时带四类待审明细，各最多 100 条。单条和批量操作按管理员权限及每条稿件所属站点核验。公开状态改变后刷新详情和边缘缓存，切片同步通知日报。浏览器消息只能触发重查。
+- 新字段与路由为增量扩展，当前没有旧入口下线日期。[运维与回退](../deploy/ops-README.md#了了投稿预审与回退)及[数据变更记录](changes/2026-12-28-liaoliao-c-plus.md)说明部署顺序和旧版兼容范围。

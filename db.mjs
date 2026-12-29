@@ -980,6 +980,30 @@ export async function initPgSchema(db, opts = {}) {
     END $$;
   `);
 
+  // API、采集器和后台任务都可能首次升级同一旧库。IF NOT EXISTS 无法消除并发建表时的目录冲突。
+  // 每次用一个无参数的多语句查询执行锁和单条 DDL，隐式事务结束自动释放，不跨索引持锁。
+  const llDdlLock = "SELECT pg_advisory_xact_lock(hashtext('nncm:liaoliao:ddl'), hashtext(current_schema())); ";
+  await db.pool.query(`${llDdlLock}
+    CREATE TABLE IF NOT EXISTS liaoliao_favorites (
+      member_id BIGINT NOT NULL REFERENCES member_users(id) ON DELETE CASCADE,
+      photo_key TEXT,
+      gallery_id BIGINT REFERENCES gallery_items(id) ON DELETE CASCADE,
+      created_at BIGINT NOT NULL,
+      CHECK ((photo_key IS NULL) <> (gallery_id IS NULL)),
+      UNIQUE (member_id, photo_key),
+      UNIQUE (gallery_id, member_id)
+    );
+  `);
+  const llIndexes = [
+    ['idx_ll_gallery_history', "CREATE INDEX IF NOT EXISTS idx_ll_gallery_history ON gallery_items(star_slug, created_at DESC, id DESC) WHERE status = 'approved' AND kind IN ('wallpaper', 'fanart', 'sticker')"],
+    ['idx_ll_notes_history', "CREATE INDEX IF NOT EXISTS idx_ll_notes_history ON wall_notes(star_slug, pinned DESC, created_at DESC, id DESC) WHERE status = 'approved'"],
+    ['idx_ll_memes_history', "CREATE INDEX IF NOT EXISTS idx_ll_memes_history ON memes(star_slug, id DESC) WHERE status = 'approved'"],
+    ...['wall_notes', 'memes', 'clips', 'gallery_items'].map(table => [
+      'idx_' + table + '_pending',
+      "CREATE INDEX IF NOT EXISTS idx_" + table + "_pending ON " + table + "(star_slug, created_at DESC, id DESC) WHERE status = 'pending'",
+    ]),
+  ];
+
   // ===== 3. 轻索引（始终建立） =====
   // 逐条按需建索引：先查 pg_indexes 跳过已存在索引，避免多语句隐式事务同时对
   // chats/gifts/room_minute_stats 等多表加 ShareLock 与采集器并发写入死锁（40P01）。
@@ -1016,6 +1040,7 @@ export async function initPgSchema(db, opts = {}) {
     ['idx_clips_up_mid', "CREATE INDEX IF NOT EXISTS idx_clips_up_mid ON clips(up_mid) WHERE up_mid <> ''"],
     ['idx_clips_approved_effective_ts', "CREATE INDEX IF NOT EXISTS idx_clips_approved_effective_ts ON clips((COALESCE(NULLIF(pub_ts, 0), created_at)) DESC) WHERE status = 'approved'"],
     ['idx_bili_watch_ups_enabled', 'CREATE INDEX IF NOT EXISTS idx_bili_watch_ups_enabled ON bili_watch_ups(enabled, id)'],
+    ...llIndexes.map(([name, sql]) => [name, llDdlLock + sql]),
     ['idx_gallery_star_kind_status', 'CREATE INDEX IF NOT EXISTS idx_gallery_star_kind_status ON gallery_items(star_slug, kind, status, created_at DESC)'],
     ['idx_memes_star_status', 'CREATE INDEX IF NOT EXISTS idx_memes_star_status ON memes(star_slug, status, created_at DESC)'],
     ['idx_wall_star_status', 'CREATE INDEX IF NOT EXISTS idx_wall_star_status ON wall_notes(star_slug, status, pinned DESC, created_at DESC)'],

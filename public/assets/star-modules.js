@@ -41,12 +41,14 @@
       var fr = new FileReader();
       fr.onload = function () {
         var raw = fr.result;
-        if (!file || file.type === 'image/gif') { resolve(raw); return; }
+        if (!file || (file.type === 'image/gif' && !opts?.onSize)) { resolve(raw); return; }
         var img = new Image();
         img.onload = function () {
           try {
             var w = img.naturalWidth || img.width;
             var h = img.naturalHeight || img.height;
+            if (opts && opts.onSize) opts.onSize(w, h);
+            if (file.type === 'image/gif') { resolve(raw); return; }
             var needResize = Math.max(w, h) > maxDim;
             if (!needResize && file.size <= 150 * 1024) { resolve(raw); return; }
             var sc = Math.min(1, maxDim / Math.max(w, h));
@@ -540,8 +542,9 @@
       }
     });
 
-    function refreshStarData() {
-      fetch('/api/cosmos/star/' + encodeURIComponent(ctx.slug), { cache: 'no-store' })
+    function refreshStarData(clipId) {
+      var query = clipId ? '?clip_id=' + encodeURIComponent(clipId) : '';
+      fetch('/api/cosmos/star/' + encodeURIComponent(ctx.slug) + query, { cache: 'no-store' })
         .then(function (r) { return r.json(); })
         .then(function (fresh) {
           var cur = ctx.getData && ctx.getData();
@@ -552,22 +555,51 @@
         }).catch(function () {});
     }
 
+    // reset 同步触发，供分站区分已公开和待审核。切换表单后仍通知原表单。
+    function finishSubmission(form, response, fallback) {
+      var pending = response.status === 'pending';
+      var id = Number(response.id);
+      form.dataset.smStatus = pending ? 'pending' : 'approved';
+      if (Number.isSafeInteger(id) && id > 0) form.dataset.smItem = String(id);
+      try { form.reset(); } finally {
+        delete form.dataset.smStatus;
+        delete form.dataset.smItem;
+      }
+      // 分站已经显示行内回执时，不再叠一个提示。换页或回执在屏外时仍要告知结果。
+      var inline = form.querySelector('[data-sm-receipt]');
+      var bounds = inline && inline.isConnected && inline.getBoundingClientRect();
+      if (!bounds || !bounds.height || bounds.top < 0 || bounds.bottom > window.innerHeight - 80) {
+        ctx.toast(response.message || (pending ? '投稿已收到，等待审核。' : fallback));
+      }
+      if (!pending) refreshStarData(ctx.slug === 'liaoliao' && form.dataset.smKind === 'clip' ? id : 0);
+    }
+
+    // 了了的写信弹窗处于顶层，页面上的提示会被遮住。失败保留原稿并在对应表单内反馈。
+    function submissionIssue(form, error) {
+      if (ctx.slug !== 'liaoliao') { ctx.toast(error.message); return; }
+      var message = error.name === 'SyntaxError' || error.name === 'TypeError' || error.name === 'TimeoutError'
+        ? '暂时没收到回执，内容已保留。' : error.message || '暂时无法提交，请稍后再试';
+      if (form.reportIssue) form.reportIssue(message);
+      if (!form.isConnected || !form.reportIssue) ctx.toast(message);
+    }
+
     root.addEventListener('submit', async function (e) {
       if (e.target && e.target.id === 'smWallForm') {
         e.preventDefault();
         var wf = e.target;
         var fd = new FormData(wf);
         try {
+          var wallPayload = { star_slug: ctx.slug, nick: fd.get('nick'), content: fd.get('content') };
+          if (ctx.senderId) wallPayload.senderId = ctx.senderId();
           var r = await fetch('/api/cosmos/submit/wall', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ star_slug: ctx.slug, nick: fd.get('nick'), content: fd.get('content') }),
+            signal: ctx.slug === 'liaoliao' ? AbortSignal.timeout(15000) : undefined,
+            body: JSON.stringify(wallPayload),
           });
           var j = await r.json();
-          if (!r.ok) throw new Error(j.error || '提交失败');
-          wf.reset();
-          ctx.toast(j.message || '便签已发布，已立刻钉上应援墙！');
-          refreshStarData();
-        } catch (err) { ctx.toast(err.message); }
+          if (!r.ok || (ctx.slug === 'liaoliao' && !j?.ok)) throw new Error(j?.error || '提交失败');
+          finishSubmission(wf, j, ctx.slug === 'liaoliao' ? '来信已寄出' : '便签已发布，已立刻钉上应援墙！');
+        } catch (err) { submissionIssue(wf, err); }
         return;
       }
       if (e.target && e.target.id === 'smSubmitForm') {
@@ -575,40 +607,52 @@
         var sf = e.target;
         var kind = sf.getAttribute('data-sm-kind') || 'clip';
         var apiType = kind === 'sticker' ? 'gallery' : kind;
-        var btn = document.getElementById('smSubmitBtn');
-        if (btn) { btn.disabled = true; btn.textContent = '发布中…'; }
+        var btn = sf.querySelector('#smSubmitBtn');
+        if (ctx.slug === 'liaoliao' && (sf.waitingForMember || btn?.disabled)) return;
+        var buttonText = btn && btn.textContent;
+        if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
         try {
           var fd = new FormData(sf);
+          // 提取本次原稿之后再锁定字段，避免清空用户在上传时写的新内容。
+          var locked = ctx.slug === 'liaoliao' ? sf.querySelectorAll('.s-field :is(input,select,textarea,button):enabled') : [];
+          locked.forEach(function (field) { field.disabled = true; });
           var payload = { star_slug: ctx.slug };
           fd.forEach(function (v, k) { if (typeof v === 'string') payload[k] = v; });
+          if (ctx.senderId) payload.senderId = ctx.senderId();
           var fi = sf.querySelector('input[type="file"]');
           if (fi && fi.files && fi.files[0]) {
             var upFile = fi.files[0];
             if (upFile.type === 'image/gif' && upFile.size > 3 * 1024 * 1024) throw new Error('动图 GIF 不能超过 3MB');
             if (upFile.size > 8 * 1024 * 1024) throw new Error('原图超过 8MB 上限');
-            var b64 = await readFileAsDataUrl(upFile, apiType === 'clip' ? { maxDim: 960, quality: 0.80 } : { maxDim: 1600, quality: 0.82 });
+            var options = apiType === 'clip' ? { maxDim: 960, quality: 0.80 } : { maxDim: 1600, quality: 0.82 };
+            if (ctx.slug === 'liaoliao' && kind === 'gallery') {
+              // 与实际提交的文件一起读取，不能依赖异步预览图是否已经加载。
+              options.onSize = function (w, h) { payload.aspect = w === h ? 'square' : h > w ? 'mobile' : 'desktop'; };
+            }
+            var b64 = await readFileAsDataUrl(upFile, options);
             if (upFile.type !== 'image/gif' && b64.length > 2.8 * 1024 * 1024) throw new Error('压缩后图片仍超过 2MB，请换一张小一点的图片');
             if (apiType === 'clip') payload.cover_data = b64;
             else payload.image_data = b64;
           }
+          if (ctx.senderId && payload.senderId !== ctx.senderId()) throw new Error('账号已切换，请重新确认投稿');
           var r = await fetch('/api/cosmos/submit/' + apiType, {
+            signal: ctx.slug === 'liaoliao' ? AbortSignal.timeout(45000) : undefined,
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
           });
           var j = await r.json();
-          if (!r.ok) {
-            var errMsg = j.error || '提交失败';
-            if (r.status === 429 && j.retry_after_sec && errMsg.indexOf(String(j.retry_after_sec)) < 0) {
+          if (!r.ok || (ctx.slug === 'liaoliao' && !j?.ok)) {
+            var errMsg = j?.error || '提交失败';
+            if (r.status === 429 && j?.retry_after_sec && errMsg.indexOf(String(j.retry_after_sec)) < 0) {
               errMsg += '（请约 ' + j.retry_after_sec + ' 秒后再试）';
             }
             throw new Error(errMsg);
           }
-          sf.reset();
-          ctx.toast(j.message || '投稿成功，已立即公开上架！');
-          refreshStarData();
+          finishSubmission(sf, j, '投稿成功，已立即公开上架！');
         } catch (err) {
-          ctx.toast(err.message);
+          submissionIssue(sf, err);
         } finally {
-          if (btn) { btn.disabled = false; btn.textContent = '立即发布上架'; }
+          locked?.forEach(function (field) { field.disabled = false; });
+          if (btn) { btn.disabled = !!sf.waitingForMember; btn.textContent = buttonText; }
         }
       }
     });

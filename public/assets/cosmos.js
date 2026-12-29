@@ -195,6 +195,13 @@
   var orreryWrap = document.getElementById('orreryWrap');
   var orreryNodes = document.getElementById('orreryNodes');
   var starPopover = document.getElementById('starPopover');
+  // 直播头像短暂不可用时，保留本站的了了肖像。
+  document.addEventListener('error', function (event) {
+    var img = event.target;
+    if (img.tagName === 'IMG' && img.getAttribute('src') === '/api/room-avatar/31460383') {
+      img.src = '/stars/liaoliao/assets/photo-noon-1-640.webp';
+    }
+  }, true);
   var mobCosmos = document.getElementById('mobCosmos');
   var motionToggle = document.getElementById('motionToggle');
   var motionIcon = document.getElementById('motionIcon');
@@ -631,7 +638,8 @@
     var isHomeStar = !!(currentHomeStarSlug && s.slug === currentHomeStarSlug);
     var ctaText = s.is_core ? '直达虎牙现场<svg class="ni-ico ni-ico-ur" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 11.2L11.2 4.8"/><path d="M5.8 4.8h5.4v5.4"/></svg>' : '进入专属主页<svg class="ni-ico ni-ico-ur" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 11.2L11.2 4.8"/><path d="M5.8 4.8h5.4v5.4"/></svg>';
     var ctaAttr = s.is_core ? ' target="_blank" rel="noopener noreferrer"' : '';
-    var subText = (s.role || '') + (s.category ? ' · ' + s.category : '') + (s.badge_name ? ' · 粉丝牌 ' + s.badge_name : '');
+    var showCategory = s.category && !(s.slug === 'liaoliao' && s.role === '虎牙户外主播' && s.category === '户外');
+    var subText = (s.role || '') + (showCategory ? ' · ' + s.category : '') + (s.badge_name ? ' · 粉丝牌 ' + s.badge_name : '');
 
     starPopover.innerHTML =
       '<div class="sc-core">' +
@@ -3123,8 +3131,24 @@
   if (window.NNCore && typeof window.NNCore.reportVisit === 'function') window.NNCore.reportVisit();
   window.addEventListener('nn-member-change', function (ev) { syncHomeStarState(ev && ev.detail); });
   if (window.NNMemberUI) {
-    var initP = window.NNMemberUI.init({ mount: '#memberNavSlot' });
-    if (initP && typeof initP.then === 'function') initP.then(syncHomeStarState);
+    var memberReady = window.NNMemberUI.init({ mount: '#memberNavSlot' });
+    memberReady.then(syncHomeStarState);
+    var memberSyncTimer;
+    var memberSyncQueued = false;
+    // 可见和缓存恢复事件可能跨帧到达。等两者合并后再查，慢请求期间只排一次后续刷新。
+    function syncMember() {
+      clearTimeout(memberSyncTimer);
+      if (document.hidden || memberSyncQueued) return;
+      memberSyncTimer = setTimeout(function () {
+        memberSyncQueued = true;
+        memberReady = memberReady.then(function () {
+          memberSyncQueued = false;
+          if (!document.hidden) return window.NNMemberUI.refresh();
+        });
+      }, 60);
+    }
+    document.addEventListener('visibilitychange', syncMember);
+    window.addEventListener('pageshow', function (e) { if (e.persisted) syncMember(); });
   }
   loadHome(true);
   setInterval(function () { if (!document.hidden) loadHome(false); }, 30000);
